@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .core import WorkflowError, _model_json, run
+from .fsutil import atomic_write_json
 
 
 MOTION_CUE = re.compile(r"\b(?:animaci[oó]n|animar|movimiento|transici[oó]n|motion|animated?|keyframes?|microinteracci[oó]n)\b", re.I)
@@ -176,10 +177,7 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
               "generated_at": datetime.now(timezone.utc).isoformat(), **demo,
               "motion_screenshots": saved_shots, "judgment": review}
     path = job_dir / "auto-demo.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_json(path, output)
     if (kind == "interface_motion" and screenshots and review["verdict"] == "review"
             and prior_feedback is None):
         try:

@@ -15,6 +15,7 @@ from .core import Config, WorkflowError, run
 from .library import SLUG, approved_dir, draft_dir, write_json, write_text
 from .demo import motion_evidence_ready, read_demo, requires_motion
 from .worker import JOBS_DIR, load_state
+from .fsutil import atomic_write_json, atomic_write_text
 
 
 ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -32,10 +33,7 @@ def _job(config: Config, item_id: str) -> tuple[Path, Path]:
 
 
 def _write_json(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_json(path, payload)
 
 
 def _codex_env() -> dict[str, str]:
@@ -89,10 +87,7 @@ def sync_approved(*, library_dir: Path | None = None, targets: list[Path] | None
             planned.append((target, content))
     installed = []
     for target, content in planned:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(content, encoding="utf-8")
-        temporary.replace(target)
+        atomic_write_text(target, content)
         manifest[str(target)] = hashlib.sha256(content.encode()).hexdigest()
         installed.append(target)
     _write_json(manifest_path, manifest)

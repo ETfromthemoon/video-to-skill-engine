@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .core import ROOT, WorkflowError
+from .fsutil import atomic_write_json
 
 
 def timestamp(seconds: float) -> str:
@@ -97,8 +98,5 @@ def inspect_video(media: str, job_dir: Path, *, max_frames: int = 48) -> dict:
                "scene_count": result.perception.scene_count,
                "media_path": str(result.acquisition.video_path) if result.acquisition.video_path else None,
                "captions": captions}
-    saved.parent.mkdir(parents=True, exist_ok=True)
-    temporary = saved.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(saved)
+    atomic_write_json(saved, payload)
     return payload

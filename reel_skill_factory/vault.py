@@ -8,6 +8,7 @@ from html import escape
 from pathlib import Path
 
 from .demo import motion_evidence_ready, read_demo, requires_motion, skill_revision
+from .fsutil import atomic_write_text
 
 
 STYLE = """body{font:16px system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 18px;background:#f7f6f2;color:#20232b}h1{font-size:2rem}h2{margin:8px 0}h3{margin-bottom:8px}p{line-height:1.5}.grid{display:grid;gap:18px}.card{background:white;border:1px solid #ddd;border-radius:16px;padding:22px;box-shadow:0 2px 10px #0001}.meta{color:#626873;font-size:.9rem;overflow-wrap:anywhere}.badge{display:inline-block;background:#e7f4ec;color:#176438;border-radius:99px;padding:4px 10px}a{color:#185caa}details{margin-top:14px}summary{cursor:pointer;font-weight:650}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monospace;background:#f5f5f5;padding:16px;border-radius:10px}img{max-width:180px;max-height:130px;object-fit:cover;border-radius:8px;float:right;margin:0 0 12px 16px}.motion-frames{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.motion-frames figure{margin:0}.motion-frames img{float:none;display:block;width:100%;max-width:none;max-height:none;aspect-ratio:3/2;object-fit:contain;background:#17191e}.motion-frames figcaption{font-size:.8rem;line-height:1.35;margin-top:6px}form{clear:both;margin:14px 0 0}label{display:block;margin:8px 0;font-weight:600}textarea{display:block;width:100%;min-height:72px;box-sizing:border-box;margin-top:5px;font:inherit}button{background:#176438;color:white;border:0;border-radius:8px;padding:10px 14px;cursor:pointer;font:inherit}button.caution{background:#8a4700}button:focus-visible,summary:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid #185caa;outline-offset:2px}.hint{background:#eef3fa;border-left:4px solid #185caa;padding:12px 16px;border-radius:8px}.warning{background:#fff4e6;border-left:4px solid #ae5a00;padding:12px 16px;border-radius:8px}.example{clear:both;border-top:1px solid #eee;margin-top:18px;padding-top:10px}.actions{clear:both;border-top:1px solid #eee;margin-top:18px;padding-top:6px}@media(max-width:600px){img{float:none;display:block;margin:0 0 12px}.motion-frames{grid-template-columns:1fr}}"""
@@ -157,7 +158,10 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                          f'<label>Nombre de la skill<input name="skill_name" value="{_text(skill_name)}" '
                          'pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="48" required></label>'
                          '<p class="meta">Después podrás usarla en Codex escribiendo $nombre.</p>'
-                         f'<button{caution} name="action" value="activate">{label}</button></form>')
+                         + ('' if passed else
+                            '<label class="warning"><input type="checkbox" name="accept_gaps" value="1" required> '
+                            'Revisé los puntos pendientes y acepto instalarla con esos vacíos</label>')
+                         + f'<button{caution} name="action" value="activate">{label}</button></form>')
                 link += '</section>'
             link += (f'<details><summary>Pedir un cambio</summary>'
                      f'<form method="post" action="/action"><input type="hidden" name="token" value="{_text(token)}">'
@@ -216,7 +220,5 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
 def write_vault(state: dict, jobs_dir: Path, state_dir: Path) -> Path:
     state_dir.mkdir(parents=True, exist_ok=True)
     target = state_dir / "vault.html"
-    temporary = state_dir / "vault.html.tmp"
-    temporary.write_text(render_vault(state, jobs_dir, state_dir), encoding="utf-8")
-    temporary.replace(target)
+    atomic_write_text(target, render_vault(state, jobs_dir, state_dir))
     return target

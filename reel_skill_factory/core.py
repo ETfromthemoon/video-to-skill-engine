@@ -6,9 +6,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit, urlunsplit
+
+from . import backends
+from .fsutil import atomic_write_text
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,10 +21,21 @@ REEL_PATH = re.compile(r"^/reel/([A-Za-z0-9_-]+)/?$")
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 URLS = re.compile(r"https?://[^\s<>\"']+")
 TIMESTAMP = re.compile(r"\[(?:\d{2}:)?\d{2}:\d{2}\]")
+WHISPER_MODELS = ("tiny", "base", "small", "medium")
+DEFAULT_LIBRARY = Path.home() / ".reel-skill-factory" / "library"
+MODEL_CACHE_DIR = ROOT / ".local-state" / "model-cache"
+# stderr fragments that indicate a temporary condition worth retrying later.
+TRANSIENT_PATTERNS = re.compile(
+    r"rate.?limit|\b429\b|quota|timed? ?out|temporar|try again|connection (reset|refused|error)|"
+    r"network|\b50[234]\b|unavailable|overloaded", re.IGNORECASE)
 
 
 class WorkflowError(RuntimeError):
     pass
+
+
+class TransientError(WorkflowError):
+    """A failure that may succeed if retried later (network, quota, timeout)."""
 
 
 @dataclass(frozen=True)
@@ -29,7 +45,59 @@ class Config:
     poll_seconds: int
     review_whisper_model: str | None = None
     visual_max_frames: int = 48
-    library_dir: Path = Path.home() / ".reel-skill-factory" / "library"
+    library_dir: Path = DEFAULT_LIBRARY
+    model_backend: str = "codex"
+    model_cache: bool = True
+
+
+@dataclass(frozen=True)
+class _Field:
+    """Declarative validation rule for one config.local.json key."""
+    key: str
+    default: Any
+    parse: Callable[[Any], Any]
+    check: Callable[[Any], bool]
+    message: str
+
+
+def _as_int(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("bool no es entero")
+    return int(value)
+
+
+def _as_bool(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("se esperaba true o false")
+    return value
+
+
+def _identity(value: Any) -> Any:
+    return value
+
+
+_FIELDS = (
+    _Field("whisper_model", "base", str, lambda v: v in WHISPER_MODELS,
+           "whisper_model debe ser tiny, base, small o medium"),
+    _Field("review_whisper_model", None, _identity, lambda v: v is None or v in WHISPER_MODELS,
+           "review_whisper_model debe ser tiny, base, small, medium o null"),
+    _Field("poll_seconds", 60, _as_int, lambda v: v >= 15,
+           "poll_seconds debe ser un número entero de al menos 15"),
+    _Field("visual_max_frames", 48, _as_int, lambda v: 3 <= v <= 96,
+           "visual_max_frames debe ser un número entero entre 3 y 96"),
+    _Field("model_backend", "codex", str, lambda v: v in backends.BACKEND_NAMES,
+           "model_backend debe ser " + " o ".join(backends.BACKEND_NAMES)),
+    _Field("model_cache", True, _as_bool, lambda v: True, "model_cache debe ser true o false"),
+)
+
+# Model settings for this process. Entry points call configure_models(config);
+# until then the default backend is used and the cache stays off.
+_ACTIVE: dict[str, Any] = {"backend": "codex", "cache": False}
+
+
+def configure_models(config: "Config") -> None:
+    """Apply the user's backend and cache choice to every later model call."""
+    _ACTIVE.update(backend=config.model_backend, cache=config.model_cache)
 
 
 def load_config(path: Path) -> Config:
@@ -37,61 +105,114 @@ def load_config(path: Path) -> Config:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise WorkflowError(f"No se pudo leer {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise WorkflowError(f"{path} debe contener un objeto JSON")
     if "repository" in data or "base_branch" in data:
         raise WorkflowError("La configuración antigua de GitHub ya no se usa; elimina repository y base_branch")
-    model = str(data.get("whisper_model", "base"))
-    if model not in {"tiny", "base", "small", "medium"}:
-        raise WorkflowError("whisper_model debe ser tiny, base, small o medium")
-    review_model = data.get("review_whisper_model")
-    if review_model is not None and review_model not in {"tiny", "base", "small", "medium"}:
-        raise WorkflowError("review_whisper_model debe ser tiny, base, small, medium o null")
-    try:
-        poll = int(data.get("poll_seconds", 60))
-    except (TypeError, ValueError) as exc:
-        raise WorkflowError("poll_seconds debe ser un número entero") from exc
-    if poll < 15:
-        raise WorkflowError("poll_seconds debe ser al menos 15")
-    try:
-        visual_max_frames = int(data.get("visual_max_frames", 48))
-    except (TypeError, ValueError) as exc:
-        raise WorkflowError("visual_max_frames debe ser un número entero") from exc
-    if not 3 <= visual_max_frames <= 96:
-        raise WorkflowError("visual_max_frames debe estar entre 3 y 96")
+    values: dict[str, Any] = {}
+    for field in _FIELDS:
+        try:
+            value = field.parse(data.get(field.key, field.default))
+        except (TypeError, ValueError) as exc:
+            raise WorkflowError(field.message) from exc
+        if not field.check(value):
+            raise WorkflowError(field.message)
+        values[field.key] = value
     inbox = Path(str(data.get("inbox_dir", ""))).expanduser()
     if not inbox.is_dir():
         raise WorkflowError(f"No existe la carpeta de Drive sincronizada: {inbox}")
-    library = Path(str(data.get("library_dir", Path.home() / ".reel-skill-factory" / "library"))).expanduser()
+    library = Path(str(data.get("library_dir", DEFAULT_LIBRARY))).expanduser()
     if not library.is_absolute():
         raise WorkflowError("library_dir debe ser una ruta absoluta fuera del repositorio")
     library = library.resolve()
     if library.is_relative_to(ROOT.resolve()) or library.is_relative_to(inbox.resolve()):
         raise WorkflowError("library_dir debe quedar fuera del repositorio y de la carpeta de entrada")
-    return Config(inbox.resolve(), model, poll, review_model, visual_max_frames, library)
+    return Config(inbox_dir=inbox.resolve(), library_dir=library, **values)
 
 
-def normalize_reel_url(value: str) -> tuple[str, str]:
+def _parse_https(value: str, label: str):
     try:
         parsed = urlsplit(value.strip().rstrip(".,;!?)"))
         port = parsed.port
     except ValueError as exc:
-        raise WorkflowError("El enlace de Instagram no es válido") from exc
-    if parsed.scheme != "https" or parsed.hostname not in {"instagram.com", "www.instagram.com"}:
-        raise WorkflowError("Se requiere un enlace HTTPS de un Reel de Instagram")
+        raise WorkflowError(f"El enlace de {label} no es válido") from exc
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise WorkflowError(f"Se requiere un enlace HTTPS de {label}")
     if parsed.username or parsed.password or port:
-        raise WorkflowError("El enlace de Instagram contiene componentes no permitidos")
+        raise WorkflowError(f"El enlace de {label} contiene componentes no permitidos")
+    return parsed
+
+
+def normalize_reel_url(value: str) -> tuple[str, str]:
+    """Canonical Instagram Reel URL and its code."""
+    parsed = _parse_https(value, "Instagram")
+    if parsed.hostname not in {"instagram.com", "www.instagram.com"}:
+        raise WorkflowError("Se requiere un enlace HTTPS de un Reel de Instagram")
     match = REEL_PATH.fullmatch(parsed.path)
     if not match:
         raise WorkflowError("El enlace debe tener formato instagram.com/reel/CODIGO/")
     return urlunsplit(("https", "www.instagram.com", f"/reel/{match.group(1)}/", "", "")), match.group(1)
 
 
-def find_reel_url(text: str) -> tuple[str, str]:
+_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_TIKTOK_PATH = re.compile(r"^/@[A-Za-z0-9_.-]+/video/(\d{8,25})/?$")
+
+
+def _normalize_youtube(parsed) -> tuple[str, str]:
+    if parsed.hostname == "youtu.be":
+        video_id = parsed.path.strip("/")
+    elif parsed.path.startswith("/shorts/"):
+        video_id = parsed.path.removeprefix("/shorts/").strip("/")
+    elif parsed.path == "/watch":
+        video_id = (parse_qs(parsed.query).get("v") or [""])[0]
+    else:
+        video_id = ""
+    if not _YOUTUBE_ID.fullmatch(video_id):
+        raise WorkflowError("El enlace debe ser un video o Short de YouTube")
+    return f"https://www.youtube.com/watch?v={video_id}", f"yt-{video_id}"
+
+
+def _normalize_tiktok(parsed) -> tuple[str, str]:
+    match = _TIKTOK_PATH.fullmatch(parsed.path)
+    if not match:
+        raise WorkflowError("El enlace debe tener formato tiktok.com/@usuario/video/NUMERO")
+    return f"https://www.tiktok.com{parsed.path.rstrip('/')}", f"tt-{match.group(1)}"
+
+
+def _normalize_instagram(parsed) -> tuple[str, str]:
+    return normalize_reel_url(urlunsplit(parsed))
+
+
+# Allow-list of supported platforms: host -> normalizer. Anything else is rejected.
+_SOURCES = {
+    "instagram.com": _normalize_instagram, "www.instagram.com": _normalize_instagram,
+    "youtube.com": _normalize_youtube, "www.youtube.com": _normalize_youtube,
+    "m.youtube.com": _normalize_youtube, "youtu.be": _normalize_youtube,
+    "tiktok.com": _normalize_tiktok, "www.tiktok.com": _normalize_tiktok,
+}
+
+
+def normalize_source_url(value: str) -> tuple[str, str]:
+    """Canonical URL and job ID for a supported platform (Instagram, YouTube, TikTok)."""
+    parsed = _parse_https(value, "video")
+    normalizer = _SOURCES.get(parsed.hostname)
+    if normalizer is None:
+        raise WorkflowError("Plataforma no soportada: usa Instagram Reels, YouTube o TikTok")
+    return normalizer(parsed)
+
+
+def find_source_url(text: str) -> tuple[str, str]:
     for match in URLS.finditer(text):
         try:
-            return normalize_reel_url(match.group(0))
+            return normalize_source_url(match.group(0))
         except WorkflowError:
             pass
-    raise WorkflowError("El archivo no contiene un enlace válido a un Reel")
+    raise WorkflowError("El archivo no contiene un enlace válido de Instagram, YouTube o TikTok")
+
+
+def find_reel_url(text: str) -> tuple[str, str]:
+    """Backwards-compatible alias; accepts every supported platform."""
+    return find_source_url(text)
 
 
 def run(command: list[str], *, cwd: Path | None = None, input_text: str | None = None,
@@ -101,11 +222,17 @@ def run(command: list[str], *, cwd: Path | None = None, input_text: str | None =
                                 encoding="utf-8", errors="replace", capture_output=True,
                                 timeout=timeout, check=False, env=env,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise WorkflowError(f"Falló {command[0]}: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise TransientError(f"Falló {command[0]}: tiempo agotado ({timeout} s)") from exc
+    except FileNotFoundError as exc:
+        raise WorkflowError(f"Falló {command[0]}: no está instalado o no está en PATH") from exc
+    except OSError as exc:
+        raise TransientError(f"Falló {command[0]}: {exc}") from exc
     if result.returncode:
         # CLI errors can include user data; keep logs short and local.
-        raise WorkflowError(f"Falló {command[0]} (código {result.returncode}): {result.stderr[-800:]}")
+        tail = result.stderr[-800:]
+        error = TransientError if TRANSIENT_PATTERNS.search(tail) else WorkflowError
+        raise error(f"Falló {command[0]} (código {result.returncode}): {tail}")
     return result.stdout.strip()
 
 
@@ -127,50 +254,81 @@ def transcribe(url: str, model: str, workdir: Path) -> dict:
 
 def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: Path,
                 payload: dict, image_paths: list[Path] | None = None, *, search: bool = True) -> dict:
-    prompt = (ROOT / "prompts" / prompt_name).read_text(encoding="utf-8")
+    """Run one pipeline stage on the configured backend and return its JSON object.
+
+    Results are cached by a hash of backend, prompt, schema, payload and images, so a
+    retry with identical inputs does not pay for the same model call twice. Every
+    call appends its duration to ``metrics.jsonl`` in the working directory.
+    """
+    images = list(image_paths or [])
+    prompt = ((ROOT / "prompts" / prompt_name).read_text(encoding="utf-8")
+              + "\n\n<input_json>\n" + json.dumps(payload, ensure_ascii=False) + "\n</input_json>\n")
+    schema_path = ROOT / "prompts" / schema_name
     output_file = workdir / output_name
     # A successful CLI exit without a new answer must never reuse an old draft.
     output_file.unlink(missing_ok=True)
-    command = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
-         "--ephemeral", "--ignore-user-config", "--strict-config",
-         "-c", 'web_search="live"' if search else 'web_search="disabled"',
-         "-c", "skills.include_instructions=false",
-         "-c", "skills.max_context_tokens=100", "-c", "features.shell_tool=false",
-         "--output-schema", str(ROOT / "prompts" / schema_name),
-         "--output-last-message", str(output_file), "--cd", str(workdir)]
-    for path in image_paths or []:
-        command.extend(["--image", str(path)])
-    run(command, cwd=workdir,
-        input_text=prompt + "\n\n<input_json>\n" + json.dumps(payload, ensure_ascii=False)
-        + "\n</input_json>\n", timeout=900)
+    backend = backends.get_backend(_ACTIVE["backend"])
+    cache_file = None
+    if _ACTIVE["cache"]:
+        cache_file = MODEL_CACHE_DIR / (backends.cache_key(backend.name, prompt, schema_path,
+                                                             images, search) + ".json")
+    cached = bool(cache_file and cache_file.is_file())
+    started = time.monotonic()
+    ok = False
     try:
-        result = json.loads(output_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise WorkflowError("Codex no produjo el JSON esperado") from exc
-    if not isinstance(result, dict):
-        raise WorkflowError("Codex no produjo un objeto JSON")
+        if cached:
+            raw = cache_file.read_text(encoding="utf-8")
+            atomic_write_text(output_file, raw)
+        else:
+            raw = backend.complete_json(prompt=prompt, schema_path=schema_path, output_file=output_file,
+                                        workdir=workdir, image_paths=images, search=search,
+                                        runner=lambda *a, **k: run(*a, **k))
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise WorkflowError("El modelo no produjo un objeto JSON")
+        ok = True
+    except (OSError, ValueError) as exc:
+        raise WorkflowError("El modelo no produjo el JSON esperado") from exc
+    finally:
+        backends.record_metric(workdir / "metrics.jsonl", stage=output_name, backend=backend.name,
+                               seconds=time.monotonic() - started, cached=cached, ok=ok)
+    if cache_file and not cached:
+        atomic_write_text(cache_file, raw)
     return result
 
 
-def _check_evidence(evidence: list, transcript: str, visual: dict | None) -> None:
+def transcript_timestamps(transcript: str) -> set[str]:
+    """Exact set of [mm:ss] / [hh:mm:ss] marks present in a transcript."""
+    return set(TIMESTAMP.findall(transcript))
+
+
+def _check_evidence(evidence: list, transcript: str, visual: dict | None) -> list[dict]:
+    """Validate evidence and return a normalized copy; the input list is not mutated.
+
+    Audio citations must match a timestamp mark exactly, not merely appear as a
+    substring somewhere in the transcript.
+    """
+    audio_timestamps = transcript_timestamps(transcript)
     visual_timestamps = {frame["timestamp"] for frame in visual.get("frames", [])} if visual else set()
+    normalized = []
     for item in evidence:
         if not isinstance(item, dict) or not isinstance(item.get("timestamp"), str):
             raise WorkflowError("Evidencia inválida")
-        if not item["timestamp"].startswith("["):
-            item["timestamp"] = f"[{item['timestamp']}]"
-        if not TIMESTAMP.fullmatch(item["timestamp"]):
+        stamp = item["timestamp"] if item["timestamp"].startswith("[") else f"[{item['timestamp']}]"
+        if not TIMESTAMP.fullmatch(stamp):
             raise WorkflowError("La evidencia tiene una marca de tiempo inválida")
         if item.get("modality") == "audio":
-            if item["timestamp"] not in transcript:
+            if stamp not in audio_timestamps:
                 raise WorkflowError("La evidencia cita una marca ausente en la transcripción")
         elif item.get("modality") == "visual":
-            if item["timestamp"] not in visual_timestamps:
+            if stamp not in visual_timestamps:
                 raise WorkflowError("La evidencia cita un frame ausente")
         else:
             raise WorkflowError("La evidencia debe indicar modalidad audio o visual")
         if not isinstance(item.get("finding"), str) or not item["finding"].strip():
             raise WorkflowError("La evidencia no explica su hallazgo")
+        normalized.append({**item, "timestamp": stamp})
+    return normalized
 
 
 def validate_source_map(source_map: dict, transcript: str, visual: dict | None) -> None:
@@ -194,7 +352,7 @@ def validate_source_map(source_map: dict, transcript: str, visual: dict | None) 
         evidence = lesson.get("evidence")
         if not isinstance(evidence, list) or not evidence:
             raise WorkflowError("Cada enseñanza requiere evidencia")
-        _check_evidence(evidence, transcript, visual)
+        lesson["evidence"] = _check_evidence(evidence, transcript, visual)
     for key in ("gaps", "unproven_claims", "editorial_needs"):
         if not isinstance(source_map.get(key), list) or any(not isinstance(x, str) for x in source_map[key]):
             raise WorkflowError(f"Mapa inválido: {key}")
@@ -249,21 +407,8 @@ def generate(source: str, transcript: dict, workdir: Path, *, source_type: str =
     validate_generation(result, transcript["transcripcion"], visual)
     if result["status"] == "skillable" and not source_map["lessons"]:
         raise WorkflowError("No se puede crear una skill sin enseñanzas verificables")
-    review = _model_json("fidelity_review.md", "fidelity_review_schema.json", "fidelity.json",
-                         workdir, {"video_data_json": data, "source_map_json": source_map,
-                                   "skill_json": result}, image_paths, search=False)
-    validate_fidelity(review, source_map)
-    if result["status"] == "skillable" and review["verdict"] == "review":
-        revised = _model_json("create_skill.md", "skill_schema.json", "revision.json", workdir,
-                              {"video_data_json": data, "source_map_json": source_map,
-                               "previous_skill_json": result, "fidelity_feedback_json": review}, image_paths)
-        validate_generation(revised, transcript["transcripcion"], visual)
-        revised_review = _model_json("fidelity_review.md", "fidelity_review_schema.json",
-                                     "fidelity-revision.json", workdir,
-                                     {"video_data_json": data, "source_map_json": source_map,
-                                      "skill_json": revised}, image_paths, search=False)
-        validate_fidelity(revised_review, source_map)
-        result, review = revised, revised_review
+    result, review = _review_loop(result, {"video_data_json": data, "source_map_json": source_map},
+                                  source_map, workdir, image_paths, transcript["transcripcion"], visual)
     result["source_map"] = source_map
     result["fidelity_review"] = review
     incomplete_list = (source_map["promised_count"] is not None
@@ -274,6 +419,26 @@ def generate(source: str, transcript: dict, workdir: Path, *, source_type: str =
         reason = "Lista anunciada incompleta. " if incomplete_list else ""
         result["analysis"] += "\n\n## Revisión de fidelidad pendiente\n" + reason + review["summary"]
     return result
+
+
+def _review_loop(result: dict, base: dict, source_map: dict, workdir: Path, image_paths: list[Path],
+                 transcript: str, visual: dict | None) -> tuple[dict, dict]:
+    """Fidelity review, plus one corrective rewrite when the reviewer finds gaps."""
+
+    def review_of(skill: dict, output_name: str) -> dict:
+        verdict = _model_json("fidelity_review.md", "fidelity_review_schema.json", output_name, workdir,
+                              {**base, "skill_json": skill}, image_paths, search=False)
+        validate_fidelity(verdict, source_map)
+        return verdict
+
+    review = review_of(result, "fidelity.json")
+    if result["status"] != "skillable" or review["verdict"] != "review":
+        return result, review
+    revised = _model_json("create_skill.md", "skill_schema.json", "revision.json", workdir,
+                          {**base, "previous_skill_json": result, "fidelity_feedback_json": review},
+                          image_paths)
+    validate_generation(revised, transcript, visual)
+    return revised, review_of(revised, "fidelity-revision.json")
 
 
 def validate_generation(result: dict, transcript: str, visual: dict | None = None) -> None:
@@ -291,7 +456,7 @@ def validate_generation(result: dict, transcript: str, visual: dict | None = Non
     evidence = result.get("evidence")
     if not isinstance(evidence, list):
         raise WorkflowError("Falta lista de evidencia")
-    _check_evidence(evidence, transcript, visual)
+    result["evidence"] = _check_evidence(evidence, transcript, visual)
     sources = result.get("technical_sources")
     if not isinstance(sources, list):
         raise WorkflowError("Fuentes técnicas inválidas")
