@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import time
@@ -110,7 +109,7 @@ def worker_lock(*, skip_if_busy: bool = False):
             handle.flush()
         handle.seek(0)
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
@@ -125,7 +124,7 @@ def worker_lock(*, skip_if_busy: bool = False):
             yield True
         finally:
             handle.seek(0)
-            if os.name == "nt":
+            if sys.platform == "win32":
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -187,7 +186,7 @@ def _analyze(item: InboxItem, model: str, job_dir: Path, visual: dict, *,
                               visual=visual, revision_feedback=feedback)
         finally:
             for name in ("source-map.json", "source-map-revision.json", "generation.json", "fidelity.json",
-                         "revision.json", "fidelity-revision.json"):
+                         "revision.json", "fidelity-revision.json", "metrics.jsonl"):
                 artifact = workdir / name
                 if artifact.is_file():
                     _write_text(attempt / name, artifact.read_text(encoding="utf-8"))
@@ -255,7 +254,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         record["status"] = "demo_processing"
         state[item.item_id] = record
         _write_json(STATE_PATH, state)
-        if draft_path.is_file():
+        if draft_path is not None and draft_path.is_file():
             try:
                 create_demo(draft_path, job_dir, result)
             except (OSError, ValueError, WorkflowError) as exc:

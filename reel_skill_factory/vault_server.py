@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 from urllib.parse import parse_qs
 
 from .core import WorkflowError, configure_models, load_config
@@ -20,6 +20,7 @@ from .library import draft_dir
 from .lifecycle import activate, evaluate, rename_installed
 from .vault import render_vault
 from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, save_state, worker_lock
+import contextlib
 
 DEFAULT_PORT = 8766
 MAX_FORM_BYTES = 10_000
@@ -68,10 +69,8 @@ class ActivityLog:
     def _save(self) -> None:
         newest = sorted(self.messages.items(), key=lambda kv: kv[1].get("at", 0))[-MAX_ACTIVITY_ENTRIES:]
         self.messages = dict(newest)
-        try:
+        with contextlib.suppress(OSError):
             atomic_write_json(self.path, self.messages)
-        except OSError:
-            pass
 
     def start(self, item_id: str, text: str) -> bool:
         with self.lock:
@@ -124,7 +123,7 @@ class VaultApp:
                                  name=form("skill_name"))
                 return "Skill aprobada e instalada localmente: " + ", ".join(map(str, paths))
             if action == "rename":
-                paths = rename_installed(self.config, item_id, form("skill_name"))
+                paths = rename_installed(self.config, item_id, form("skill_name") or "")
                 return (f"Skill renombrada. Invócala como ${form('skill_name')}. Instalada en "
                         + ", ".join(map(str, paths)))
             return self._demo(item_id)
@@ -268,7 +267,7 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             threading.Thread(target=work, daemon=True).start()
             self._send(303, b"", "text/plain", {"Location": "/"})
 
-    ROUTES = [
+    ROUTES: list[tuple[re.Pattern[str], Callable[..., None]]] = [
         (re.compile(r"/"), Handler.page),
         (re.compile(r"/motion/([A-Za-z0-9_-]+)/([0-2])"), Handler.motion),
         (re.compile(r"/demo/([A-Za-z0-9_-]+)"), Handler.demo),

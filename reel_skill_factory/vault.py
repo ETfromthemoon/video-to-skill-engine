@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .demo import motion_evidence_ready, read_demo, requires_motion, skill_revision
 from .fsutil import atomic_write_text
+import contextlib
 
 
 STYLE = """body{font:16px system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 18px;background:#f7f6f2;color:#20232b}h1{font-size:2rem}h2{margin:8px 0}h3{margin-bottom:8px}p{line-height:1.5}.grid{display:grid;gap:18px}.card{background:white;border:1px solid #ddd;border-radius:16px;padding:22px;box-shadow:0 2px 10px #0001}.meta{color:#626873;font-size:.9rem;overflow-wrap:anywhere}.badge{display:inline-block;background:#e7f4ec;color:#176438;border-radius:99px;padding:4px 10px}a{color:#185caa}details{margin-top:14px}summary{cursor:pointer;font-weight:650}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monospace;background:#f5f5f5;padding:16px;border-radius:10px}img{max-width:180px;max-height:130px;object-fit:cover;border-radius:8px;float:right;margin:0 0 12px 16px}.motion-frames{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.motion-frames figure{margin:0}.motion-frames img{float:none;display:block;width:100%;max-width:none;max-height:none;aspect-ratio:3/2;object-fit:contain;background:#17191e}.motion-frames figcaption{font-size:.8rem;line-height:1.35;margin-top:6px}form{clear:both;margin:14px 0 0}label{display:block;margin:8px 0;font-weight:600}textarea{display:block;width:100%;min-height:72px;box-sizing:border-box;margin-top:5px;font:inherit}button{background:#176438;color:white;border:0;border-radius:8px;padding:10px 14px;cursor:pointer;font:inherit}button.caution{background:#8a4700}button:focus-visible,summary:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid #185caa;outline-offset:2px}.hint{background:#eef3fa;border-left:4px solid #185caa;padding:12px 16px;border-radius:8px}.warning{background:#fff4e6;border-left:4px solid #ae5a00;padding:12px 16px;border-radius:8px}.example{clear:both;border-top:1px solid #eee;margin-top:18px;padding-top:10px}.actions{clear:both;border-top:1px solid #eee;margin-top:18px;padding-top:6px}@media(max-width:600px){img{float:none;display:block;margin:0 0 12px}.motion-frames{grid-template-columns:1fr}}"""
@@ -21,6 +22,14 @@ STYLE += ".card{margin:0}.card>summary{display:list-item}.card-title{display:blo
 
 def _text(value: object) -> str:
     return escape(str(value or ""), quote=True)
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
 
 
 def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | None = None,
@@ -50,15 +59,13 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                     activation = {}
             except (OSError, ValueError):
                 pass
-        status = "Activa" if activated else _text(STATUS_LABELS.get(record.get("status"), "Pendiente"))
+        status = "Activa" if activated else _text(STATUS_LABELS.get(str(record.get("status")), "Pendiente"))
         description = _text(result.get("description") or record.get("error") or "En proceso o pendiente de revisión.")
         draft_path = record.get("draft_path", "")
         draft_name = result.get("slug", "")
         if draft_path and Path(draft_path).is_file():
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 draft_name = json.loads((Path(draft_path).parent / "metadata.json").read_text(encoding="utf-8")).get("slug", draft_name)
-            except (OSError, ValueError):
-                pass
         installed_name = activation.get("name") or Path(activation.get("approved", "")).parent.name
         skill_name = installed_name if activated else draft_name
         if not isinstance(skill_name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", skill_name):
@@ -95,8 +102,8 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                     link += f'<pre>{_text(demo.get("sample_output_md"))}</pre>'
                 else:
                     link += '<p class="warning">Este ejemplo no tiene una muestra visible.</p>'
-                shots = demo.get("motion_screenshots") if isinstance(demo.get("motion_screenshots"), list) else []
-                stages = demo.get("motion_stages") if isinstance(demo.get("motion_stages"), list) else []
+                shots = _list(demo.get("motion_screenshots"))
+                stages = _list(demo.get("motion_stages"))
                 if kind == "interface_motion":
                     if shots and token:
                         link += '<h4>Momentos del movimiento</h4><div class="motion-frames">'
@@ -132,7 +139,7 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                     pass
             review = manual_review or demo
             if review:
-                judgment = review.get("judgment") if isinstance(review.get("judgment"), dict) else {}
+                judgment = _dict(review.get("judgment"))
                 verdict = judgment.get("verdict")
                 motion = requires_motion(result.get("source_map", {}))
                 motion_proven = motion_evidence_ready(jobs_dir / item_id, demo)
@@ -146,8 +153,8 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                 link += (f'<p class="{"hint" if passed else "warning"}"><strong>'
                          f'{"El ejemplo cumple este caso." if passed else "Hay puntos por revisar."}</strong> '
                          f'{_text(judgment.get("summary"))}</p>')
-                gaps = judgment.get("gaps") if isinstance(judgment.get("gaps"), list) else []
-                issues = fidelity.get("issues") if isinstance(fidelity, dict) and isinstance(fidelity.get("issues"), list) else []
+                gaps = _list(judgment.get("gaps"))
+                issues = _list(_dict(fidelity).get("issues"))
                 if gaps or issues:
                     link += '<ul>' + ''.join(f'<li>{_text(value)}</li>' for value in [*issues, *gaps]) + '</ul>'
                 link += manual_note
@@ -174,14 +181,13 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                      f'<input type="hidden" name="item_id" value="{_text(item_id)}">'
                      '<label>Qué falta para corregir este borrador<textarea name="feedback" minlength="10" maxlength="2000" required></textarea></label>'
                      '<button name="action" value="correct">Volver a pedir el cambio</button></form>')
-        if activated:
-            if token and skill_name:
-                link += (f'<details><summary>Cambiar nombre</summary>'
-                         f'<form method="post" action="/action"><input type="hidden" name="token" value="{_text(token)}">'
-                         f'<input type="hidden" name="item_id" value="{_text(item_id)}">'
-                         f'<label>Nuevo nombre<input name="skill_name" value="{_text(skill_name)}" '
-                         'pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="48" required></label>'
-                         '<button name="action" value="rename">Guardar nuevo nombre</button></form></details>')
+        if activated and token and skill_name:
+            link += (f'<details><summary>Cambiar nombre</summary>'
+                     f'<form method="post" action="/action"><input type="hidden" name="token" value="{_text(token)}">'
+                     f'<input type="hidden" name="item_id" value="{_text(item_id)}">'
+                     f'<label>Nuevo nombre<input name="skill_name" value="{_text(skill_name)}" '
+                     'pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="48" required></label>'
+                     '<button name="action" value="rename">Guardar nuevo nombre</button></form></details>')
         skill = result.get("instructions_md", "")
         if skill and not activated:
             link += f'<details><summary>Ver instrucciones de la skill</summary><pre>{_text(skill)}</pre></details>'

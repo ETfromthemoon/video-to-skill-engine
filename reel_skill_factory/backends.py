@@ -17,7 +17,8 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Protocol
+from collections.abc import Callable
 
 BACKEND_NAMES = ("codex", "claude")
 MODEL_TIMEOUT_SECONDS = 900
@@ -26,7 +27,8 @@ Runner = Callable[..., str]
 
 
 class ModelBackend(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...
 
     def complete_json(self, *, prompt: str, schema_path: Path, output_file: Path, workdir: Path,
                       image_paths: list[Path], search: bool, runner: Runner) -> str:

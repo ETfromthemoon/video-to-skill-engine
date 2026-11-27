@@ -4,12 +4,14 @@ cd "$(dirname "$0")"
 
 skip_model=0
 skip_drive=0
+autostart=1
 inbox_dir=
 while [ "$#" -gt 0 ]; do
     option=$1
     case "$option" in
         --skip-model-download) skip_model=1 ;;
         --skip-drive-desktop) skip_drive=1 ;;
+        --no-autostart) autostart=0 ;;
         --inbox) shift; inbox_dir=${1:-}; [ -n "$inbox_dir" ] || { echo 'Falta la ruta después de --inbox' >&2; exit 2; } ;;
         *) echo "Opción desconocida: $option" >&2; exit 2 ;;
     esac
@@ -154,4 +156,9 @@ if ! codex login status >/dev/null 2>&1; then
     codex login
 fi
 .venv/bin/python -m reel_skill_factory doctor
-echo 'Instalación terminada. Para procesar videos, inicia .venv/bin/python -m reel_skill_factory watch y abre .venv/bin/python -m reel_skill_factory vault --serve en otra sesión.'
+if [ "$autostart" -eq 1 ]; then
+    sh scripts/install-autostart.sh
+    echo 'Instalación terminada. El trabajador y la bóveda arrancan solos al iniciar sesión.'
+else
+    echo 'Instalación terminada. Para procesar videos, inicia .venv/bin/python -m reel_skill_factory watch y abre .venv/bin/python -m reel_skill_factory vault --serve en otra sesión.'
+fi

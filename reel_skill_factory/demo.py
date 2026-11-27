@@ -9,7 +9,7 @@ import re
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from .core import WorkflowError, _model_json, run
@@ -49,8 +49,9 @@ def _capture_motion(html: str, workdir: Path) -> tuple[list[Path], str | None]:
             freeze = ("<style>*{animation-play-state:paused!important;"
                       f"animation-delay:-{milliseconds}ms!important}}</style>")
             page = workdir / f"motion-{index}.html"
-            frozen_html, replacements = re.subn(r"</head\s*>", lambda match: freeze + match.group(),
-                                                html, count=1, flags=re.I)
+            head = re.search(r"</head\s*>", html, flags=re.I)
+            frozen_html = html[:head.start()] + freeze + html[head.start():] if head else html
+            replacements = 1 if head else 0
             page.write_text(csp + (frozen_html if replacements else freeze + html), encoding="utf-8")
             shot = workdir / f"motion-{index}.png"
             profile = workdir / f"browser-{index}"
@@ -112,7 +113,8 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
                 prior_feedback: dict | None = None) -> Path:
     skill = draft_path.read_text(encoding="utf-8")
     revision = skill_revision(draft_path)
-    source_map = result.get("source_map") if isinstance(result.get("source_map"), dict) else {}
+    raw_map = result.get("source_map")
+    source_map: dict = raw_map if isinstance(raw_map, dict) else {}
     payload = {"skill": skill, "description": result.get("description", ""),
                "source_map": {"thesis": source_map.get("thesis", ""), "lessons": source_map.get("lessons", [])}}
     if prior_feedback:
@@ -174,7 +176,7 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
             shutil.copyfile(shot, destination)
             saved_shots.append(destination.name)
     output = {"status": "ready", "mode": "generated_demo", "revision": revision,
-              "generated_at": datetime.now(timezone.utc).isoformat(), **demo,
+              "generated_at": datetime.now(UTC).isoformat(), **demo,
               "motion_screenshots": saved_shots, "judgment": review}
     path = job_dir / "auto-demo.json"
     atomic_write_json(path, output)

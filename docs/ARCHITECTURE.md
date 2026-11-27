@@ -7,7 +7,7 @@ Teléfono → Drive → carpeta local
   → inputs.py: enlace de Reel o video estable, validación e ID
   → worker.py: exclusión mutua, estado, intentos y reintentos
   → visual.py + Watch Skill: video, frames, OCR y subtítulos
-  → extraer_transcripcion.py: FFmpeg/Whisper si no hay subtítulos
+  → transcribe_media.py: FFmpeg/Whisper si no hay subtítulos
   → core.py + Codex: mapa, skill y revisión de fidelidad
   → library.py: borrador privado fuera del repositorio
   → vault.py/vault_server.py: revisión local

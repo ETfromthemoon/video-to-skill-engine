@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reel-skill-factory"
+version = "0.2.0"
+description = "Convierte videos (Instagram, YouTube, TikTok o archivos locales) en skills privadas revisables para agentes de código."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "License :: OSI Approved :: MIT License",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.8", "mypy>=1.13", "coverage[toml]>=7.6"]
+
+[project.scripts]
+reel-skill-factory = "reel_skill_factory.__main__:main"
+
+[tool.setuptools]
+packages = ["reel_skill_factory"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+# The package reads prompts/ and scripts/ relative to the checkout, so install it
+# in editable mode from the repository:  pip install -e ".[dev]"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["google_apps_script"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "S", "SIM"]
+ignore = [
+  "E501",   # long lines are allowed in user-facing Spanish messages
+  "S603",   # subprocess calls use argument lists, never a shell
+  "S607",   # external tools (codex, claude, ffmpeg, yt-dlp) are resolved from PATH by design
+  "S101",   # assert is used in tests
+  "SIM108",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "B", "SIM"]
+"scripts/*" = ["S", "B", "SIM", "UP", "E402"]
+
+[tool.mypy]
+python_version = "3.11"
+packages = ["reel_skill_factory"]
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = true
+no_implicit_optional = true
+
+[tool.coverage.run]
+source = ["reel_skill_factory"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

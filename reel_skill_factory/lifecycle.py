@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from .core import Config, WorkflowError, run
@@ -119,7 +119,7 @@ def evaluate(config: Config, item_id: str, scenario: str, expected: str) -> Path
     path = draft / "SKILL.md"
     skill = path.read_text(encoding="utf-8")
     revision = hashlib.sha256(skill.encode()).hexdigest()
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     trial = job / "evaluations" / stamp
     trial.mkdir(parents=True, exist_ok=False)
     report_path = trial / "report.json"
@@ -140,7 +140,7 @@ def evaluate(config: Config, item_id: str, scenario: str, expected: str) -> Path
                    "--cd", str(workspace)]
         try:
             run(command, cwd=workspace, input_text=prompt, timeout=900, env=_codex_env())
-            files = {}
+            files: dict[str, str] = {}
             total_size = 0
             for file in workspace.rglob("*"):
                 if file.is_symlink():
@@ -179,7 +179,7 @@ def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
     demo = read_demo(job, revision)
     if not matching and not demo:
         raise WorkflowError("La versión actual del borrador necesita una demostración o prueba terminada")
-    review = matching[-1] if matching else demo
+    review: dict = matching[-1] if matching else (demo or {})
     source_result = json.loads((job / "result.json").read_text(encoding="utf-8")) if (job / "result.json").is_file() else {}
     motion = requires_motion(source_result.get("source_map", {}))
     motion_proven = motion_evidence_ready(job, demo)
@@ -209,7 +209,7 @@ def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
     write_text(approved / "source.md", (draft / "source.md").read_text(encoding="utf-8"))
     write_json(approved / "metadata.json", {"item_id": item_id, "slug": name,
                "sha256": installed_revision, "source_revision": revision,
-               "approved_at": datetime.now(timezone.utc).isoformat()})
+               "approved_at": datetime.now(UTC).isoformat()})
     installed = []
     for root in destinations:
         target = root.expanduser() / name / "SKILL.md"
@@ -274,7 +274,7 @@ def rename_installed(config: Config, item_id: str, new_name: str) -> list[Path]:
         write_text(path, new_content)
     write_text(new_approved / "source.md", (old_folder / "source.md").read_text(encoding="utf-8"))
     write_json(new_approved / "metadata.json", approved_metadata)
-    for old, new in zip(targets, new_targets):
+    for old, new in zip(targets, new_targets, strict=True):
         manifest.pop(str(old), None)
         manifest[str(new)] = new_hash
     activation.update({"approved": str(new_approved / "SKILL.md"), "installed": [str(path) for path in new_targets],

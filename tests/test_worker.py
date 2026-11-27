@@ -268,9 +268,8 @@ class InboxTests(unittest.TestCase):
         self.assertNotIn("invalid.txt", worker.load_state())
 
     def test_worker_lock_rejects_second_process(self):
-        with worker.worker_lock(), self.assertRaises(WorkflowError):
-            with worker.worker_lock():
-                pass
+        with worker.worker_lock(), self.assertRaises(WorkflowError), worker.worker_lock():
+            pass
 
     def test_scheduled_pass_skips_when_manual_retry_holds_lock(self):
         self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")

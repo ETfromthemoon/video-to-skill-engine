@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .core import Config, WorkflowError, load_config, normalize_reel_url
+from .core import Config, WorkflowError, load_config, normalize_source_url
 
 
 def _tool(name: str) -> str | None:
@@ -87,7 +87,7 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
         report("OK" if memory >= 4 else "REVISAR", "RAM", f"{memory:.1f} GB; con menos de 4 GB usa tiny o transcripción externa")
     free = shutil.disk_usage(config_path.parent).free / 1024 ** 3
     report("OK" if free >= 3 else "REVISAR", "Disco", f"{free:.1f} GB libres; Whisper puede descargar modelos grandes")
-    for name in ("codex", "ffmpeg", "ffprobe", "yt-dlp", "whisper"):
+    for name in ("ffmpeg", "ffprobe", "yt-dlp", "whisper"):
         found = _tool(name)
         report("OK" if found else "FALTA", name, found or "no encontrado en PATH")
     visual_ready = _probe([sys.executable, "-c",
@@ -107,13 +107,25 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
             report("OK", "Biblioteca privada", str(config.library_dir))
             report("OK", "Whisper de revisión", config.review_whisper_model or "desactivado")
             report("OK", "Límite de frames", str(config.visual_max_frames))
+            report("OK", "Motor de modelo", config.model_backend
+                   + (" con caché" if config.model_cache else " sin caché"))
         except WorkflowError as exc:
             report("FALTA", "Configuración", str(exc))
     else:
         report("REVISAR" if preinstall else "FALTA", "Configuración",
                f"copia config.example.json a {config_path.name} y edita sus valores")
 
-    if _tool("codex"):
+    backend = config.model_backend if config else "codex"
+    if backend == "claude":
+        found = _tool("claude")
+        report("OK" if found else "FALTA", "Claude Code CLI", found or "instala Claude Code y ejecuta claude una vez")
+        if found:
+            report("OK" if _probe(["claude", "--version"]) else "FALTA", "Claude Code operativo",
+                   "inicia sesión ejecutando claude en una terminal")
+    elif not _tool("codex"):
+        report("FALTA", "codex", "no encontrado en PATH")
+    else:
+        report("OK", "codex", _tool("codex") or "")
         report("OK" if _probe(["codex", "login", "status"]) else "FALTA", "Codex login",
                "usa codex login si falta")
         help_text = _output(["codex", "exec", "--help"]) or ""
@@ -124,13 +136,13 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
 
     if sample_url:
         try:
-            url, _ = normalize_reel_url(sample_url)
+            url, _ = normalize_source_url(sample_url)
             tool = _tool("yt-dlp")
-            available = bool(tool) and _probe(
+            available = tool is not None and _probe(
                 [tool, "--simulate", "--skip-download", "--no-playlist", url], timeout=90)
-            report("OK" if available else "REVISAR", "Instagram",
-                   "metadata accesible" if available else "Reel inaccesible; puede ser privado o estar bloqueado")
+            report("OK" if available else "REVISAR", "Enlace de video",
+                   "metadata accesible" if available else "video inaccesible; puede ser privado o estar bloqueado")
         except WorkflowError as exc:
-            report("FALTA", "Instagram", str(exc))
-    report("REVISAR", "Entrada móvil", "sube un video o un .txt con enlace de Reel a Drive y confirma que llega a la carpeta")
+            report("FALTA", "Enlace de video", str(exc))
+    report("REVISAR", "Entrada móvil", "sube un video o un .txt con enlace de Reel, YouTube o TikTok a Drive y confirma que llega a la carpeta")
     return 1 if hard_fail else 0

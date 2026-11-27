@@ -9,7 +9,8 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from . import backends
@@ -95,7 +96,7 @@ _FIELDS = (
 _ACTIVE: dict[str, Any] = {"backend": "codex", "cache": False}
 
 
-def configure_models(config: "Config") -> None:
+def configure_models(config: Config) -> None:
     """Apply the user's backend and cache choice to every later model call."""
     _ACTIVE.update(backend=config.model_backend, cache=config.model_cache)
 
@@ -237,7 +238,7 @@ def run(command: list[str], *, cwd: Path | None = None, input_text: str | None =
 
 
 def transcribe(url: str, model: str, workdir: Path) -> dict:
-    script = ROOT / "scripts" / "extraer_transcripcion.py"
+    script = ROOT / "scripts" / "transcribe_media.py"
     env = os.environ.copy()
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     env["PYTHONIOENCODING"] = "utf-8"
@@ -276,7 +277,7 @@ def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: P
     started = time.monotonic()
     ok = False
     try:
-        if cached:
+        if cached and cache_file is not None:
             raw = cache_file.read_text(encoding="utf-8")
             atomic_write_text(output_file, raw)
         else:

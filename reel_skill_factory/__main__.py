@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from .core import ROOT, WorkflowError, load_config
+from .core import ROOT, Config, WorkflowError, configure_models, load_config
 from .doctor import diagnose
 from .worker import ProcessOptions, print_status, process_inbox
 from .vault import write_vault
@@ -18,8 +18,15 @@ from .setup_config import configure
 from .worker import JOBS_DIR, STATE_DIR, load_state
 
 
+def _load(path: Path) -> Config:
+    """Load the config and apply its model backend/cache choice to this process."""
+    config = load_config(path)
+    configure_models(config)
+    return config
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Videos de Instagram a skills privadas revisables")
+    parser = argparse.ArgumentParser(description="Videos de Instagram, YouTube o TikTok a skills privadas revisables")
     parser.add_argument("--config", type=Path, default=ROOT / "config.local.json")
     sub = parser.add_subparsers(dest="command", required=True)
     doctor = sub.add_parser("doctor", help="comprueba equipo, herramientas e integraciones")
@@ -74,12 +81,12 @@ def main() -> int:
         print(write_vault(load_state(), JOBS_DIR, STATE_DIR))
         return 0
     if args.command == "evaluate":
-        print(evaluate(load_config(args.config), args.item_id, args.scenario, args.expected))
+        print(evaluate(_load(args.config), args.item_id, args.scenario, args.expected))
         return 0
     if args.command == "demo":
         from .demo import create_demo
         from .library import draft_dir
-        config = load_config(args.config)
+        config = _load(args.config)
         record = load_state().get(args.item_id, {})
         if record.get("status") != "draft":
             raise WorkflowError("Este video no tiene un borrador listo")
@@ -88,12 +95,12 @@ def main() -> int:
         print(create_demo(draft_dir(config, args.item_id) / "SKILL.md", job, result))
         return 0
     if args.command == "activate":
-        for path in activate(load_config(args.config), args.item_id, targets=args.target,
+        for path in activate(_load(args.config), args.item_id, targets=args.target,
                              accept_gaps=args.accept_gaps, name=args.name):
             print(path)
         return 0
     if args.command == "rename":
-        for path in rename_installed(load_config(args.config), args.item_id, args.name):
+        for path in rename_installed(_load(args.config), args.item_id, args.name):
             print(path)
         return 0
     if args.command == "sync-skills":
@@ -114,7 +121,7 @@ def main() -> int:
     if args.command == "once":
         _, failures = process_inbox(args.config, ProcessOptions(retry_failed=args.retry_failed))
         return 1 if failures else 0
-    config = load_config(args.config)
+    config = _load(args.config)
     print(f"Vigilando {config.inbox_dir} cada {config.poll_seconds} s. Ctrl+C para detener.")
     while True:
         process_inbox(args.config)
@@ -125,7 +132,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        raise SystemExit(0)
+        raise SystemExit(0) from None
     except (WorkflowError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
