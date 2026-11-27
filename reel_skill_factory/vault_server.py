@@ -274,11 +274,15 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             def work() -> None:
+                message = "Error inesperado; revisa la consola de la bóveda."
                 try:
                     message = app.run_action(action, item_id, form)
                 except (WorkflowError, OSError, ValueError) as exc:
                     message = f"Error: {exc}"
-                app.activity.finish(item_id, message)
+                except Exception as exc:  # noqa: BLE001 - never leave the item stuck as busy
+                    message = f"Error inesperado ({type(exc).__name__}): {exc}"
+                finally:
+                    app.activity.finish(item_id, message)
 
             threading.Thread(target=work, daemon=True).start()
             self._send(303, b"", "text/plain", {"Location": "/"})

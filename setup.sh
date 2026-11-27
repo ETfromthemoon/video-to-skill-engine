@@ -157,8 +157,12 @@ if ! codex login status >/dev/null 2>&1; then
 fi
 .venv/bin/python -m reel_skill_factory doctor
 if [ "$autostart" -eq 1 ]; then
-    sh scripts/install-autostart.sh
-    echo 'Instalación terminada. El trabajador y la bóveda arrancan solos al iniciar sesión.'
+    if sh scripts/install-autostart.sh; then
+        echo 'Instalación terminada. El trabajador y la bóveda arrancan solos al iniciar sesión.'
+    else
+        echo 'Instalación terminada, pero no se pudo activar el inicio automático.'
+        echo 'Inicia .venv/bin/python -m reel_skill_factory watch y .venv/bin/python -m reel_skill_factory vault --serve, o repite sh scripts/install-autostart.sh.'
+    fi
 else
     echo 'Instalación terminada. Para procesar videos, inicia .venv/bin/python -m reel_skill_factory watch y abre .venv/bin/python -m reel_skill_factory vault --serve en otra sesión.'
 fi

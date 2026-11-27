@@ -27,8 +27,12 @@ DEFAULT_LIBRARY = Path.home() / ".reel-skill-factory" / "library"
 MODEL_CACHE_DIR = ROOT / ".local-state" / "model-cache"
 # stderr fragments that indicate a temporary condition worth retrying later.
 TRANSIENT_PATTERNS = re.compile(
-    r"rate.?limit|\b429\b|quota|timed? ?out|temporar|try again|connection (reset|refused|error)|"
-    r"network|\b50[234]\b|unavailable|overloaded", re.IGNORECASE)
+    r"rate.?limit|429 too many requests|timed? ?out|temporarily|try again later|"
+    r"connection (reset|refused|aborted)|network (is )?unreachable|http error 50[234]|"
+    r"service unavailable|overloaded", re.IGNORECASE)
+# Permanent conditions that must never be retried even if a transient word appears.
+PERMANENT_PATTERNS = re.compile(r"video unavailable|private video|has been removed|not available in your country",
+                                re.IGNORECASE)
 
 
 class WorkflowError(RuntimeError):
@@ -94,6 +98,11 @@ _FIELDS = (
 # Model settings for this process. Entry points call configure_models(config);
 # until then the default backend is used and the cache stays off.
 _ACTIVE: dict[str, Any] = {"backend": "codex", "cache": False}
+
+
+# Cache files written during the current generate() call; removed if validation fails,
+# so a retry re-runs the model instead of replaying an answer that was rejected.
+_PENDING_CACHE: list[Path] = []
 
 
 def configure_models(config: Config) -> None:
@@ -232,7 +241,8 @@ def run(command: list[str], *, cwd: Path | None = None, input_text: str | None =
     if result.returncode:
         # CLI errors can include user data; keep logs short and local.
         tail = result.stderr[-800:]
-        error = TransientError if TRANSIENT_PATTERNS.search(tail) else WorkflowError
+        transient = TRANSIENT_PATTERNS.search(tail) and not PERMANENT_PATTERNS.search(tail)
+        error = TransientError if transient else WorkflowError
         raise error(f"Falló {command[0]} (código {result.returncode}): {tail}")
     return result.stdout.strip()
 
@@ -254,7 +264,8 @@ def transcribe(url: str, model: str, workdir: Path) -> dict:
 
 
 def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: Path,
-                payload: dict, image_paths: list[Path] | None = None, *, search: bool = True) -> dict:
+                payload: dict, image_paths: list[Path] | None = None, *, search: bool = True,
+                cache: bool = True) -> dict:
     """Run one pipeline stage on the configured backend and return its JSON object.
 
     Results are cached by a hash of backend, prompt, schema, payload and images, so a
@@ -270,7 +281,8 @@ def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: P
     output_file.unlink(missing_ok=True)
     backend = backends.get_backend(_ACTIVE["backend"])
     cache_file = None
-    if _ACTIVE["cache"]:
+    # Web-search stages are never cached: their answer depends on live results.
+    if _ACTIVE["cache"] and cache and not search:
         cache_file = MODEL_CACHE_DIR / (backends.cache_key(backend.name, prompt, schema_path,
                                                              images, search) + ".json")
     cached = bool(cache_file and cache_file.is_file())
@@ -295,7 +307,14 @@ def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: P
                                seconds=time.monotonic() - started, cached=cached, ok=ok)
     if cache_file and not cached:
         atomic_write_text(cache_file, raw)
+        _PENDING_CACHE.append(cache_file)
     return result
+
+
+def _discard_pending_cache() -> None:
+    for path in _PENDING_CACHE:
+        path.unlink(missing_ok=True)
+    _PENDING_CACHE.clear()
 
 
 def transcript_timestamps(transcript: str) -> set[str]:
@@ -378,6 +397,19 @@ def validate_fidelity(review: dict, source_map: dict) -> None:
 def generate(source: str, transcript: dict, workdir: Path, *, source_type: str = "reel_url",
              visual: dict | None = None, task_intent: str | None = None,
              revision_feedback: str | None = None) -> dict:
+    _PENDING_CACHE.clear()
+    try:
+        result = _generate(source, transcript, workdir, source_type=source_type, visual=visual,
+                           task_intent=task_intent, revision_feedback=revision_feedback)
+    except WorkflowError:
+        _discard_pending_cache()
+        raise
+    _PENDING_CACHE.clear()
+    return result
+
+
+def _generate(source: str, transcript: dict, workdir: Path, *, source_type: str,
+              visual: dict | None, task_intent: str | None, revision_feedback: str | None) -> dict:
     duration = transcript.get("duracion_seg")
     rounded_duration = (math.ceil(duration) if isinstance(duration, (int, float))
                         and math.isfinite(duration) and duration >= 0 else None)

@@ -39,14 +39,21 @@ def _connect(db_path: Path) -> sqlite3.Connection:
 def _migrate_legacy(db_path: Path, legacy_json: Path | None) -> None:
     if db_path.exists() or legacy_json is None or not legacy_json.is_file():
         return
+    claimed = legacy_json.with_name(legacy_json.name + ".migrating")
     try:
-        legacy = json.loads(legacy_json.read_text(encoding="utf-8"))
+        legacy_json.rename(claimed)  # atomic: a concurrent process loses the race and skips
+    except OSError:
+        return
+    try:
+        legacy = json.loads(claimed.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
+        claimed.rename(legacy_json)
         raise StateError(f"Estado local dañado: {legacy_json}: {exc}") from exc
     if not isinstance(legacy, dict):
+        claimed.rename(legacy_json)
         raise StateError(f"Estado local inválido: {legacy_json}")
     save_state(db_path, legacy)
-    legacy_json.rename(legacy_json.with_name(legacy_json.name + ".migrated"))
+    claimed.rename(legacy_json.with_name(legacy_json.name + ".migrated"))
 
 
 def load_state(db_path: Path, legacy_json: Path | None = None) -> dict:

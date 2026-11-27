@@ -122,7 +122,7 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
     with tempfile.TemporaryDirectory(prefix="skill-demo-") as temp:
         workdir = Path(temp)
         demo = _model_json("auto_demo.md", "auto_demo_schema.json", "demo.json", workdir, payload,
-                           search=False)
+                           search=False, cache=False)
         for key in ("scenario", "expected", "sample_output_md"):
             if not isinstance(demo.get(key), str) or not 20 <= len(demo[key].strip()) <= 30000:
                 raise WorkflowError(f"La demostración automática no contiene {key} suficiente")

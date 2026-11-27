@@ -11,6 +11,9 @@ uninstall=0
 [ "${1:-}" = "--uninstall" ] && uninstall=1
 [ -x "$python" ] || [ "$uninstall" -eq 1 ] || { echo "Falta $python; ejecuta setup.sh primero." >&2; exit 1; }
 
+# launchd/systemd start with a minimal PATH; keep the one where codex/claude were found.
+service_path=${PATH}
+
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 install_macos() {
@@ -31,6 +34,9 @@ install_macos() {
   <key>ProgramArguments</key><array>
     <string>$(xml_escape "$python")</string><string>-m</string><string>reel_skill_factory</string>$args
   </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>$(xml_escape "$service_path")</string>
+  </dict>
   <key>WorkingDirectory</key><string>$(xml_escape "$root")</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -38,7 +44,8 @@ install_macos() {
   <key>StandardErrorPath</key><string>$(xml_escape "$logs/$service.log")</string>
 </dict></plist>
 PLIST
-        launchctl bootstrap "gui/$(id -u)" "$plist"
+        sleep 1
+        launchctl bootstrap "gui/$(id -u)" "$plist" || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$plist"; }
     done
 }
 
@@ -57,6 +64,7 @@ Description=Reel Skill Factory $service
 
 [Service]
 WorkingDirectory=$root
+Environment="PATH=$service_path"
 ExecStart="$python" -m reel_skill_factory $args
 Restart=on-failure
 RestartSec=30

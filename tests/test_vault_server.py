@@ -137,6 +137,16 @@ class VaultServerTests(unittest.TestCase):
         self.assertIn("instalada", self.app.activity.texts()["ABC123"])
 
 
+    def test_unexpected_exception_releases_busy_item(self):
+        with patch.object(vault_server, "activate", side_effect=KeyError("raro")):
+            self.assertEqual(self.post(action="activate", skill_name="mi-skill").status, 303)
+            self.wait_idle()
+        self.assertIn("KeyError", self.app.activity.texts()["ABC123"])
+        with patch.object(vault_server, "activate", return_value=[Path("x")]):
+            self.assertEqual(self.post(action="activate", skill_name="mi-skill").status, 303)
+            self.wait_idle()
+
+
 class ActivityLogTests(unittest.TestCase):
     def test_log_is_bounded_and_marks_interrupted_runs(self):
         with tempfile.TemporaryDirectory() as temp:

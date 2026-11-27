@@ -122,6 +122,8 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
         if found:
             report("OK" if _probe(["claude", "--version"]) else "FALTA", "Claude Code operativo",
                    "inicia sesión ejecutando claude en una terminal")
+        report("OK" if _tool("codex") else "REVISAR", "Codex para «evaluate»",
+               "la prueba adicional opcional usa el sandbox de Codex; sin Codex, usa la demostración automática")
     elif not _tool("codex"):
         report("FALTA", "codex", "no encontrado en PATH")
     else:

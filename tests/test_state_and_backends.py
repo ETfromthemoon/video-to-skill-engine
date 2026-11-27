@@ -224,13 +224,51 @@ class BackendTests(unittest.TestCase):
             configure_models(SimpleNamespace(model_backend="codex", model_cache=True))
             with patch.object(core, "MODEL_CACHE_DIR", folder / "cache"), \
                  patch.object(core, "run", side_effect=fake_run):
-                first = core._model_json("source_map.md", "source_map_schema.json", "a.json", folder, {"x": 1})
-                second = core._model_json("source_map.md", "source_map_schema.json", "a.json", folder, {"x": 1})
-                core._model_json("source_map.md", "source_map_schema.json", "a.json", folder, {"x": 2})
+                def call(payload, **kwargs):
+                    return core._model_json("source_map.md", "source_map_schema.json", "a.json", folder,
+                                            payload, search=False, **kwargs)
+                first = call({"x": 1})
+                second = call({"x": 1})
+                call({"x": 2})
             self.assertEqual(first, second)
             self.assertEqual(len(calls), 2)
             metrics = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
             self.assertEqual([m["cached"] for m in metrics], [False, True, False])
+
+    def _cache_env(self, folder, fake_run):
+        original = dict(core._ACTIVE)
+        self.addCleanup(core._ACTIVE.update, original)
+        configure_models(SimpleNamespace(model_backend="codex", model_cache=True))
+        return (patch.object(core, "MODEL_CACHE_DIR", folder / "cache"),
+                patch.object(core, "run", side_effect=fake_run))
+
+    @staticmethod
+    def _answer(command, **_kwargs):
+        Path(command[command.index("--output-last-message") + 1]).write_text('{"ok": 1}', encoding="utf-8")
+        return ""
+
+    def test_web_search_stages_are_never_cached(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            cache_dir, runner = self._cache_env(folder, self._answer)
+            with cache_dir, runner as run:
+                for _ in range(2):
+                    core._model_json("create_skill.md", "skill_schema.json", "g.json", folder, {}, search=True)
+            self.assertEqual(run.call_count, 2)
+
+    def test_rejected_generation_discards_its_cache_entries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            cache_dir, runner = self._cache_env(folder, self._answer)
+            with cache_dir, runner, self.assertRaises(WorkflowError):
+                core.generate("v", {"transcripcion": "[00:01] hola", "duracion_seg": 1}, folder)
+            self.assertEqual(list((folder / "cache").glob("*.json")), [])
+
+    def test_permanent_download_errors_are_not_transient(self):
+        fake = subprocess.CompletedProcess([], 1, stdout="", stderr="ERROR: Video unavailable. Connection reset")
+        with patch.object(core.subprocess, "run", return_value=fake), self.assertRaises(WorkflowError) as caught:
+            core.run(["yt-dlp"])
+        self.assertNotIsInstance(caught.exception, TransientError)
 
 
 if __name__ == "__main__":

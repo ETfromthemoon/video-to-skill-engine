@@ -6,7 +6,8 @@ backend only needs to deliver well-formed JSON.
 
 Supported backends:
 - ``codex``  (default): Codex CLI with ``--output-schema``.
-- ``claude``: Claude Code CLI in print mode, read-only tools.
+- ``claude``: Claude Code CLI in print mode: read-only tools, no MCP servers,
+  no user settings. ``evaluate`` still needs Codex (workspace-write sandbox).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from collections.abc import Callable
 
 BACKEND_NAMES = ("codex", "claude")
 MODEL_TIMEOUT_SECONDS = 900
+CLAUDE_MAX_TURNS = 20
 
 Runner = Callable[..., str]
 
@@ -83,8 +85,13 @@ class ClaudeCodeBackend:
                        + "\n\nResponde SOLO con un objeto JSON que cumpla este JSON Schema:\n"
                        + schema)
         tools = ["Read"] + (["WebSearch", "WebFetch"] if search else [])
-        command = ["claude", "-p", "--output-format", "json", "--allowedTools", ",".join(tools),
-                   "--add-dir", str(workdir)]
+        # Video text is untrusted: deny write/exec tools explicitly, load no MCP servers,
+        # ignore the user's settings/hooks, and bound the number of turns.
+        command = ["claude", "-p", "--output-format", "json",
+                   "--allowedTools", ",".join(tools),
+                   "--disallowedTools", "Bash,Edit,Write,NotebookEdit,MultiEdit",
+                   "--strict-mcp-config", "--setting-sources", "project",
+                   "--max-turns", str(CLAUDE_MAX_TURNS), "--add-dir", str(workdir)]
         for path in {p.parent for p in image_paths}:
             command.extend(["--add-dir", str(path)])
         raw = runner(command, cwd=workdir, input_text=full_prompt, timeout=MODEL_TIMEOUT_SECONDS)
