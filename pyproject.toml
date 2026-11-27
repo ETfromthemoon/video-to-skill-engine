@@ -65,5 +65,6 @@ source = ["reel_skill_factory"]
 branch = true
 
 [tool.coverage.report]
+fail_under = 65
 show_missing = true
 skip_covered = true

@@ -10,8 +10,25 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
+
+# Windows refuses os.replace while another process/thread is replacing the same
+# target (WinError 5/32); retry briefly instead of failing the whole job.
+_REPLACE_ATTEMPTS = 10
+_REPLACE_DELAY_SECONDS = 0.02
+
+
+def _replace(source: str, target: Path) -> None:
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_DELAY_SECONDS * (attempt + 1))
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -22,7 +39,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise

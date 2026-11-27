@@ -11,7 +11,7 @@ Teléfono → video o enlace de Reel en Drive → carpeta sincronizada
   → biblioteca privada: borrador + demostración automática → corrección o aprobación → instalación local
 ```
 
-Un video sin voz puede generar una skill visual. Para un post de Threads, guarda el archivo de video y súbelo a la carpeta: el trabajador automático de enlaces `.txt` acepta Reels de Instagram, no enlaces de Threads. Los Reels privados o retirados pueden fallar.
+Un video sin voz puede generar una skill visual. El trabajador de enlaces `.txt` acepta **Reels de Instagram, videos y Shorts de YouTube y videos de TikTok**; para otras plataformas (por ejemplo Threads), guarda el archivo de video y súbelo a la carpeta. Los videos privados o retirados pueden fallar.
 
 ## Instalar
 
@@ -19,7 +19,7 @@ Un video sin voz puede generar una skill visual. Para un post de Threads, guarda
 
 1. Descarga el ZIP del repositorio y descomprímelo en una carpeta permanente. Instala Google Drive para escritorio si aún no lo tienes; inicia sesión y crea una carpeta para recibir videos. Espera a que la carpeta aparezca también en el computador.
 2. En Windows abre PowerShell en la carpeta descomprimida y ejecuta `./setup.ps1`. El instalador prepara Python, Codex CLI, FFmpeg, ffprobe, yt-dlp, Whisper, Watch Skill y OCR; te pide la **ruta local** de la carpeta, ayuda a iniciar sesión en Codex, ejecuta el diagnóstico y activa la tarea de fondo y la bóveda. También puedes usar `./setup.ps1 -InboxDir "G:\Mi unidad\VIDEO TO SKILL"` si ya conoces la ruta. No necesitas editar JSON ni tener GitHub.
-3. En macOS/Linux ejecuta `sh setup.sh` y responde la misma pregunta de la carpeta. El instalador verifica dependencias y Codex. Allí el trabajador y la bóveda aún se inician con los dos comandos que imprime al finalizar; **el inicio persistente automático solo está preparado en Windows**.
+3. En macOS/Linux ejecuta `sh setup.sh` y responde la misma pregunta de la carpeta. El instalador verifica dependencias y Codex. Al terminar instala el inicio automático del trabajador y la bóveda con `launchd` (macOS) o `systemd --user` (Linux) mediante `scripts/install-autostart.sh`. Usa `--no-autostart` para omitirlo y `sh scripts/install-autostart.sh --uninstall` para retirarlo.
 4. Sube un video propio desde el teléfono a la carpeta de Drive. Abre **Bóveda de Skills** en el escritorio de Windows o `http://127.0.0.1:8766/`. Pulsa «Actualizar progreso» hasta ver el borrador privado y su demostración automática.
 
 Si PowerShell impide ejecutar scripts, consulta la [guía de instalación paso a paso](docs/INSTALL.md). El instalador requiere internet y puede pedir permisos para instalar aplicaciones. `-SkipModelDownload` o `--skip-model-download` pospone el modelo de Whisper; `-SkipDriveDesktop` o `--skip-drive-desktop` omite Drive si ya tienes otra sincronización. `-NoAutostart` omite la tarea de fondo en Windows. Puedes repetir el instalador: conserva tu configuración existente y no sustituye una carpeta distinta en silencio.
@@ -28,11 +28,11 @@ En Linux no hay cliente oficial de Drive para escritorio: usa una carpeta local 
 
 ## Enviar videos
 
-Desde iPhone o Android sube un `.mp4`, `.mov`, `.m4v`, `.webm` o `.mkv` de hasta 500 MB a la carpeta sincronizada. También puedes guardar allí un `.txt` que contenga un único enlace público de Reel de Instagram. Si Instagram solo comparte el enlace, necesitas una acción móvil que cree ese archivo `.txt`; compartir un enlace a la carpeta no descarga el video.
+Desde iPhone o Android sube un `.mp4`, `.mov`, `.m4v`, `.webm` o `.mkv` de hasta 500 MB a la carpeta sincronizada. También puedes guardar allí un `.txt` que contenga un único enlace público de Instagram, YouTube o TikTok. Si Instagram solo comparte el enlace, necesitas una acción móvil que cree ese archivo `.txt`; compartir un enlace a la carpeta no descarga el video.
 
 Opcionalmente, [Code.gs](google_apps_script/Code.gs) puede recibir un correo enviado desde la hoja Compartir del teléfono y crear el `.txt` en Drive. Cada usuario autoriza y configura su propia cuenta de Google. La entrada por correo no es requisito del trabajador local.
 
-El computador debe estar encendido y la carpeta sincronizada. El trabajador espera que un archivo deje de cambiar antes de procesarlo. Los errores no se reintentan solos; usa `once --retry-failed` o `retry ID`.
+El computador debe estar encendido y la carpeta sincronizada. El trabajador espera que un archivo deje de cambiar antes de procesarlo. Los fallos **transitorios** (red, tiempo agotado, cuota o límite de uso del modelo) se reintentan solos hasta 3 veces con espera creciente (15, 30 y 60 minutos). Los fallos permanentes, como un formato inválido, esperan a que uses `once --retry-failed` o `retry ID`.
 
 ## Bóveda, prueba y activación
 
@@ -66,14 +66,30 @@ python -m reel_skill_factory sync-skills
 
 `retry ID --use-transcript` reutiliza una transcripción corregida en `.local-state/jobs/ID/transcript.txt`; conserva las marcas `[mm:ss]`. `retry ID --refresh-draft` reutiliza la evidencia guardada, deja el resultado anterior en `history/` y actualiza solo el borrador privado si la nueva revisión de fidelidad es apta. Si el evaluador de la prueba marca `review`, `activate ID` requiere `--accept-gaps` después de comprobar esos vacíos por tu cuenta.
 
+## Motor de modelo, caché y métricas
+
+`model_backend` en `config.local.json` elige el motor: `codex` (predeterminado) o `claude` (Claude Code CLI en modo `-p`, con herramientas de solo lectura). `python -m reel_skill_factory doctor` comprueba el motor elegido. La prueba adicional `evaluate` sigue usando Codex porque necesita su sandbox `workspace-write`.
+
+Con `model_cache: true`, cada etapa guarda su respuesta en `.local-state/model-cache/` según un hash del motor, el prompt, el esquema, la entrada y los frames, así un `retry` con la misma entrada no repite llamadas. Cada intento guarda `metrics.jsonl` con la duración de cada etapa y si vino de la caché.
+
+## Estado local
+
+El estado de los trabajos vive en `.local-state/results.sqlite3` (SQLite en modo WAL, con transacciones). Si existía un `results.json` anterior, se migra automáticamente la primera vez y queda renombrado como `results.json.migrated`.
+
 ## Privacidad y límites
 
-Codex recibe la transcripción, OCR y frames seleccionados para analizar el video. El repositorio compartido contiene únicamente código, prompts genéricos, documentación y pruebas. La biblioteca privada se guarda fuera de él; `.local-state/` y `config.local.json` están ignorados. No subas manualmente videos, transcripciones ni bibliotecas personales a un repositorio público. La licencia MIT cubre el código original, no concede derechos sobre videos de terceros.
+El motor elegido (Codex o Claude Code) recibe la transcripción, OCR y frames seleccionados para analizar el video. La bóveda solo responde a peticiones con cabecera `Host` `127.0.0.1:8766` o `localhost:8766`, lo que bloquea ataques de DNS rebinding desde otras webs. El repositorio compartido contiene únicamente código, prompts genéricos, documentación y pruebas. La biblioteca privada se guarda fuera de él; `.local-state/` y `config.local.json` están ignorados. No subas manualmente videos, transcripciones ni bibliotecas personales a un repositorio público. La licencia MIT cubre el código original, no concede derechos sobre videos de terceros.
 
-## Pruebas
+## Pruebas y desarrollo
 
 ```text
+pip install -e ".[dev]"
 python -m unittest discover -s tests -v
+ruff check reel_skill_factory tests scripts
+mypy
+coverage run -m unittest discover -s tests && coverage report
 ```
+
+`requirements.lock` fija todas las dependencias con hashes (generado con `uv pip compile requirements.txt --generate-hashes --universal`). Para una instalación verificada en Windows o macOS: `pip install --require-hashes -r requirements.lock`. En Linux el instalador añade antes PyTorch CPU desde su índice propio, así que allí sigue usando `requirements.txt`. Las convenciones de código y de idioma están en [CONTRIBUTING.md](CONTRIBUTING.md).
 
 La arquitectura y los estados están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

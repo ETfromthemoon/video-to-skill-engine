@@ -181,6 +181,21 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
         def _host_ok(self) -> bool:
             return self.headers.get("Host") in hosts
 
+        def _reject(self, status: int) -> None:
+            """Drain a small unread body before an error so the client sees the response.
+
+            Closing a socket with unread data makes Windows reset the connection,
+            and the client then gets ConnectionAborted instead of the status code.
+            """
+            try:
+                pending = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                pending = 0
+            if 0 < pending <= MAX_FORM_BYTES:
+                self.rfile.read(pending)
+            self.close_connection = True
+            self.send_error(status)
+
         # ---- GET routes ---------------------------------------------------------------------
         def do_GET(self) -> None:
             if not self._host_ok():
@@ -234,7 +249,7 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             if (self.path != "/action" or not self._host_ok()
                     or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
-                self.send_error(403)
+                self._reject(403)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -242,6 +257,7 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
                 self.send_error(400)
                 return
             if length <= 0 or length > MAX_FORM_BYTES:
+                self.close_connection = True
                 self.send_error(413)
                 return
             try:
@@ -254,7 +270,7 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
                 self.send_error(exc.args[0] if exc.args and isinstance(exc.args[0], int) else 400)
                 return
             if not app.activity.start(item_id, ACTIONS[action]):
-                self.send_error(409)
+                self.send_error(409)  # body already consumed
                 return
 
             def work() -> None:

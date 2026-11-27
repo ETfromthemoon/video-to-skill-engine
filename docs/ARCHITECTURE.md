@@ -1,14 +1,14 @@
 # Arquitectura del workflow
 
-El repositorio distribuye el programa, no los resultados personales. El trabajador Python lee una carpeta sincronizada con Drive y guarda los borradores en una biblioteca privada fuera del checkout. La bóveda HTTP solo escucha en `127.0.0.1:8766`. No hay base de datos, servidor remoto ni requisito de GitHub.
+El repositorio distribuye el programa, no los resultados personales. El trabajador Python lee una carpeta sincronizada con Drive y guarda los borradores en una biblioteca privada fuera del checkout. La bóveda HTTP solo escucha en `127.0.0.1:8766` y rechaza cualquier cabecera `Host` distinta (protección contra DNS rebinding). El estado se guarda en un SQLite local (`.local-state/results.sqlite3`); no hay servidor remoto ni requisito de GitHub.
 
 ```text
 Teléfono → Drive → carpeta local
-  → inputs.py: enlace de Reel o video estable, validación e ID
-  → worker.py: exclusión mutua, estado, intentos y reintentos
+  → inputs.py: enlace (Instagram, YouTube, TikTok) o video estable, validación e ID
+  → worker.py + state_store.py: exclusión mutua, estado SQLite, intentos y reintentos automáticos de fallos transitorios
   → visual.py + Watch Skill: video, frames, OCR y subtítulos
   → transcribe_media.py: FFmpeg/Whisper si no hay subtítulos
-  → core.py + Codex: mapa, skill y revisión de fidelidad
+  → core.py + backends.py (Codex o Claude Code): mapa, skill y revisión de fidelidad, con caché y métricas por etapa
   → library.py: borrador privado fuera del repositorio
   → vault.py/vault_server.py: revisión local
   → demo.py: demostración y revisión automática del borrador
