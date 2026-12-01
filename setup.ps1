@@ -10,6 +10,13 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
+# Windows limits paths to 260 characters unless long paths are enabled. Python packages in
+# .venv add up to ~150 characters, so a deeply nested folder makes the install fail midway.
+$longPaths = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
+if ($PSScriptRoot.Length -gt 100 -and $longPaths -ne 1) {
+    throw "La carpeta del programa tiene una ruta demasiado larga ($($PSScriptRoot.Length) caracteres). Muévela a una ruta corta, por ejemplo C:\ReelSkillFactory, y repite ./setup.ps1."
+}
+
 function Refresh-SessionPath {
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
