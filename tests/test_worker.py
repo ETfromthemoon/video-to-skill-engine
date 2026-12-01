@@ -63,8 +63,9 @@ class InboxTests(unittest.TestCase):
     def test_local_video_creates_private_draft_without_publishing_file_path(self):
         video = self.make_old("mi-video.mp4", b"video de prueba")
         digest = hashlib.sha256(video.read_bytes()).hexdigest()
+        self.visual['media_path'] = str(video)
         with patch.object(worker, "transcribe", return_value=self.transcript()) as transcribe, \
-             patch.object(worker, "generate", return_value=self.result("skillable")) as generate, \
+             patch.object(worker, "generate", return_value={**self.result("skillable"), 'title': 'Revisar formularios'}) as generate, \
              patch.object(worker, "save_draft", return_value=self.root / "private-library" / "drafts" / "video" / "SKILL.md") as save:
             self.assertEqual(worker.process_inbox(self.root / "config.json"), (1, 0))
             self.assertEqual(worker.process_inbox(self.root / "config.json"), (0, 0))
@@ -79,6 +80,11 @@ class InboxTests(unittest.TestCase):
         item_id = f"video-{digest[:16]}"
         saved = worker.load_state()
         self.assertEqual(saved[item_id]["status"], "draft")
+        self.assertEqual(saved[item_id]['original_filename'], 'mi-video.mp4')
+        self.assertTrue(saved[item_id]['filename'].startswith('Revisar formularios - '))
+        self.assertTrue((self.inbox / saved[item_id]['filename']).is_file())
+        cached = json.loads((self.jobs / item_id / 'visual.json').read_text(encoding='utf-8'))
+        self.assertEqual(cached['media_path'], str(self.inbox / saved[item_id]['filename']))
         self.assertNotIn("pr", saved[item_id])
         self.assertTrue((self.jobs / item_id / "transcript.txt").is_file())
 

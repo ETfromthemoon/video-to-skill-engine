@@ -16,7 +16,7 @@ from .core import ROOT, TIMESTAMP, TransientError, WorkflowError, configure_mode
 from .fsutil import atomic_write_json, atomic_write_text
 from .library import draft_dir, save_draft
 from .demo import create_demo
-from .inputs import InboxItem, inbox_files, read_inbox_item
+from .inputs import InboxItem, inbox_files, read_inbox_item, rename_input
 from .visual import inspect_video
 from .vault import write_vault
 
@@ -243,6 +243,21 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
     record = {"status": result["status"], "source": item.source, "filename": item.filename,
               "job_dir": str(job_dir), "model": chosen_model,
               "review_reason": result["review_reason"], "analysis": result["analysis"]}
+    record['original_filename'] = previous.get('original_filename', item.filename)
+    if result['status'] == 'skillable' and result.get('title'):
+        try:
+            old_path = config.inbox_dir / item.filename
+            # Analysis can take minutes: never rename newly replaced content.
+            current = read_inbox_item(old_path)
+            if current is not None and current.item_id == item.item_id:
+                renamed = rename_input(old_path, result['title'], item.item_id)
+                record['filename'] = renamed.name
+                if renamed != old_path and visual.get('media_path') == str(old_path):
+                    visual['media_path'] = str(renamed)
+                    _write_json(job_dir / 'visual.json', visual)
+        except (OSError, WorkflowError) as exc:
+            record['rename_error'] = str(exc)
+            print(f'No se pudo actualizar el nombre del video: {exc}', file=sys.stderr, flush=True)
     if fallback_error:
         record["fallback_error"] = fallback_error
     if options.refresh_draft and previous.get("draft_path"):
