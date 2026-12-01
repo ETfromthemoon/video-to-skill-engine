@@ -34,6 +34,8 @@ Opcionalmente, [Code.gs](google_apps_script/Code.gs) puede recibir un correo env
 
 El computador debe estar encendido y la carpeta sincronizada. El trabajador espera que un archivo deje de cambiar antes de procesarlo. Los errores no se reintentan solos; usa `once --retry-failed` o `retry ID`.
 
+Al obtener un borrador apto, el archivo de entrada se renombra con el título descriptivo del análisis (transcripción e imágenes), un identificador corto y su extensión original. También se aplica al `.txt` de un Reel; no cambia el nombre del video en Instagram. El nombre original queda registrado. El cambio no vuelve a procesar el contenido ni reemplaza un archivo existente. Si Drive bloquea el cambio, el borrador se conserva y se registra el error.
+
 ## Bóveda, prueba y activación
 
 En Windows abre **Bóveda de Skills** desde el escritorio, o visita `http://127.0.0.1:8766/`. La bóveda solo escucha en el propio computador. Cada tarjeta muestra el tema del video, un ejemplo de lo que hace la skill, una evaluación breve y las decisiones de corregir o aprobar. Cada resultado apto queda en:
