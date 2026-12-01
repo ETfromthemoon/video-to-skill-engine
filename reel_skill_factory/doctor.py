@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import platform
 import shutil
 import subprocess
@@ -65,7 +67,38 @@ def _memory_gb() -> float | None:
     return None
 
 
-def _check_harness(config: Config | None, report) -> None:
+PING_TIMEOUT_SECONDS = 120
+
+
+def ping_harness(config: Config) -> tuple[bool, str]:
+    """One tiny real call through the same adapter the workflow uses.
+
+    Status commands are not enough: ``claude auth status`` reports a session
+    as logged in even after its token was revoked.
+    """
+    import tempfile
+
+    from .core import configure_models, run
+    from .backends import get_backend
+
+    configure_models(config)
+    backend = get_backend(config.harness, config.harness_command, config.harness_model)
+    schema = Path(__file__).resolve().parent.parent / "prompts" / "evaluate_skill_schema.json"
+    prompt = ("Prueba de conexión. No uses herramientas. Devuelve verdict \"pass\", gaps vacío, "
+              "summary \"conexión correcta\" y los demás campos que exija el esquema.")
+    with tempfile.TemporaryDirectory(prefix="rsf-ping-", ignore_cleanup_errors=True) as temp:
+        workdir = Path(temp)
+        try:
+            raw = backend.complete_json(prompt=prompt, schema_path=schema, output_file=workdir / "ping.json",
+                                        workdir=workdir, image_paths=[], search=False,
+                                        runner=lambda *a, **k: run(*a, **{**k, "timeout": PING_TIMEOUT_SECONDS}))
+            json.loads(raw)
+        except (WorkflowError, ValueError, OSError) as exc:
+            return False, f"{exc} — revisa la sesión, el modelo o la cuota de tu agente"
+    return True, "el agente respondió con JSON válido"
+
+
+def _check_harness(config: Config | None, report, *, ping: bool = False) -> None:
     """Check only the harness the user chose; nothing here assumes Codex."""
     name = config.harness if config else (detect_harnesses() or ["codex"])[0]
     profile = get_profile(name)
@@ -83,9 +116,11 @@ def _check_harness(config: Config | None, report) -> None:
             missing = [flag for flag in required if flag not in help_text]
             report("FALTA" if missing else "OK", "Codex compatible",
                    "actualiza Codex CLI; faltan: " + ", ".join(missing) if missing else "opciones del motor disponibles")
-        elif found:
-            report("OK" if _probe([profile.executable or name, "--version"]) else "REVISAR",
-                   f"{profile.label} operativo", profile.install_hint)
+        elif found and not _probe([profile.executable or name, "--version"]):
+            report("FALTA", f"{profile.label} operativo", profile.install_hint)
+    if config is not None and ping:
+        ok, detail = ping_harness(config)
+        report("OK" if ok else "FALTA", "Respuesta real del modelo", detail)
     if not profile.supports_trial:
         report("REVISAR", "Prueba adicional (evaluate)",
                f"{profile.label} no ofrece un sandbox de escritura acotado; usa la demostración automática")
@@ -146,7 +181,7 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
         report("REVISAR" if preinstall else "FALTA", "Configuración",
                f"copia config.example.json a {config_path.name} y edita sus valores")
 
-    _check_harness(config, report)
+    _check_harness(config, report, ping=not preinstall)
 
     if sample_url:
         try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import math
 import os
 import sys
@@ -27,6 +28,15 @@ def _coverage_cues(duration: float, max_frames: int) -> list[float]:
     evenly = [round((index + 0.5) * duration / count, 3)
               for index in range(count)] if count else []
     return sorted(set(first + evenly))
+
+
+MIN_SPOKEN_WORDS = 8
+_ANNOTATION = re.compile(r"\[[^\]]*\]")
+
+
+def spoken_words(captions: str) -> int:
+    """Words in captions once timestamps and [Music]-style annotations are removed."""
+    return len(re.findall(r"[^\W\d_]{2,}", _ANNOTATION.sub(" ", captions)))
 
 
 def inspect_video(media: str, job_dir: Path, *, max_frames: int = 48) -> dict:
@@ -87,10 +97,18 @@ def inspect_video(media: str, job_dir: Path, *, max_frames: int = 48) -> dict:
               for frame in result.perception.frames]
     captions = None
     if result.transcript and result.transcript.source == "captions":
-        captions = {"transcripcion": result.transcript.formatted(),
-                    "duracion_seg": result.metadata.duration_seconds,
-                    "n_segmentos": len(result.transcript.segments),
-                    "fuente": "subtítulos (Watch Skill)"}
+        text = result.transcript.formatted()
+        if spoken_words(text) >= MIN_SPOKEN_WORDS:
+            captions = {"transcripcion": text,
+                        "duracion_seg": result.metadata.duration_seconds,
+                        "n_segmentos": len(result.transcript.segments),
+                        "fuente": "subtítulos (Watch Skill)"}
+        else:
+            # Auto-captions with only [Music]/[Applause] mean the platform heard no speech:
+            # treat the video as silent so the skill is built from frames, instead of
+            # sending music to Whisper (which yields nothing and fails the job).
+            captions = {"transcripcion": "", "duracion_seg": result.metadata.duration_seconds,
+                        "n_segmentos": 0, "fuente": "video sin voz (subtítulos sin habla)"}
     payload = {"engine": "watch-skill", "evidence_version": 2,
                "frame_cap": max_frames, "frames": frames,
                "has_audio": result.metadata.has_audio,
