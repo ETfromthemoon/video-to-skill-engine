@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import platform
 import shutil
 import subprocess
@@ -20,7 +19,7 @@ def _probe(command: list[str], timeout: int = 20) -> bool:
     try:
         return subprocess.run(command, capture_output=True, text=True,
                               timeout=timeout, check=False,
-                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).returncode == 0
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -29,7 +28,7 @@ def _output(command: list[str], timeout: int = 20) -> str | None:
     try:
         result = subprocess.run(command, capture_output=True, text=True,
                                 timeout=timeout, check=False,
-                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -38,7 +37,7 @@ def _output(command: list[str], timeout: int = 20) -> str | None:
 def _memory_gb() -> float | None:
     system = platform.system()
     try:
-        if system == "Windows":
+        if sys.platform == "win32":
             import ctypes
 
             class MemoryStatus(ctypes.Structure):

@@ -231,7 +231,7 @@ def run(command: list[str], *, cwd: Path | None = None, input_text: str | None =
         result = subprocess.run(command, cwd=cwd, input=input_text, text=True,
                                 encoding="utf-8", errors="replace", capture_output=True,
                                 timeout=timeout, check=False, env=env,
-                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:
         raise TransientError(f"Falló {command[0]}: tiempo agotado ({timeout} s)") from exc
     except FileNotFoundError as exc:
