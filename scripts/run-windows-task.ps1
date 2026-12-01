@@ -25,11 +25,18 @@ if (-not $codexPath) {
             Select-Object -First 1 -ExpandProperty FullName
     }
 }
-if (-not $codexPath) {
+$configFile = Join-Path $repoRoot 'config.local.json'
+$harness = 'codex'
+if (Test-Path -LiteralPath $configFile) {
+    $cfg = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+    if ($cfg.PSObject.Properties.Name -contains 'harness') { $harness = $cfg.harness }
+    elseif ($cfg.PSObject.Properties.Name -contains 'model_backend') { $harness = $cfg.model_backend }
+}
+if (-not $codexPath -and $harness -eq 'codex') {
     [System.IO.File]::AppendAllText($logPath, "$(Get-Date -Format o) No se encontró codex.exe para la tarea programada`r`n")
     exit 1
 }
-$env:PATH = (Split-Path -Parent $codexPath) + [IO.Path]::PathSeparator + $env:PATH
+if ($codexPath) { $env:PATH = (Split-Path -Parent $codexPath) + [IO.Path]::PathSeparator + $env:PATH }
 
 $vaultPidPath = Join-Path $stateDir 'vault-server.pid'
 $vaultProcess = $null
@@ -74,7 +81,7 @@ $startInfo.RedirectStandardError = $true
 $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
 $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 $startInfo.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
-$startInfo.EnvironmentVariables['PATH'] = (Split-Path -Parent $codexPath) + [IO.Path]::PathSeparator + $startInfo.EnvironmentVariables['PATH']
+if ($codexPath) { $startInfo.EnvironmentVariables['PATH'] = (Split-Path -Parent $codexPath) + [IO.Path]::PathSeparator + $startInfo.EnvironmentVariables['PATH'] }
 
 $process = [System.Diagnostics.Process]::new()
 $process.StartInfo = $startInfo

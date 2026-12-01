@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import shutil
 import tempfile
 from datetime import datetime, UTC
 from pathlib import Path
 
-from .core import Config, WorkflowError, run
+from . import harness
+from .backends import TrialNotSupported, get_backend
+from .core import Config, WorkflowError, _model_json, run
 from .library import SLUG, approved_dir, draft_dir, write_json, write_text
 from .demo import motion_evidence_ready, read_demo, requires_motion
 from .worker import JOBS_DIR, load_state
@@ -36,20 +36,17 @@ def _write_json(path: Path, payload: dict) -> None:
     atomic_write_json(path, payload)
 
 
-def _codex_env() -> dict[str, str]:
-    env = os.environ.copy()
-    if shutil.which("codex", path=env.get("PATH")):
-        return env
-    if os.name == "nt":
-        root = Path(env.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
-        candidates = sorted(root.glob("*/codex.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if candidates:
-            env["PATH"] = str(candidates[0].parent) + os.pathsep + env.get("PATH", "")
-            return env
-    raise WorkflowError("No se encontró Codex CLI para evaluar la skill")
+def install_targets(config: Config | None, targets: list[Path] | None = None) -> list[Path]:
+    """Skill folders to install into: explicit targets, else the user's harness profile."""
+    if targets:
+        return list(targets)
+    if config is None:
+        return harness.skill_dirs("codex")
+    return harness.skill_dirs(getattr(config, "harness", "codex"), tuple(getattr(config, "skill_dirs", ()) or ()))
 
 
-def sync_approved(*, library_dir: Path | None = None, targets: list[Path] | None = None) -> list[Path]:
+def sync_approved(*, library_dir: Path | None = None, targets: list[Path] | None = None,
+                  config: Config | None = None) -> list[Path]:
     """Install skills approved in the user's private library."""
     library = library_dir or Path.home() / ".reel-skill-factory" / "library"
     catalog = library / "approved"
@@ -57,7 +54,7 @@ def sync_approved(*, library_dir: Path | None = None, targets: list[Path] | None
         return []
     if not catalog.is_dir() or catalog.is_symlink():
         raise WorkflowError("El catálogo privado aprobado no es una carpeta normal")
-    destinations = targets or [Path.home() / ".codex" / "skills", Path.home() / ".agents" / "skills"]
+    destinations = install_targets(config, targets)
     manifest_path = library / "installed-skills.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
@@ -95,17 +92,10 @@ def sync_approved(*, library_dir: Path | None = None, targets: list[Path] | None
 
 
 def _judge(trial: Path, scenario: str, expected: str, answer: str, files: dict) -> dict:
-    output = trial / "judge.json"
+    """Independent read-only verdict, produced by the user's own harness."""
     payload = {"scenario": scenario, "expected": expected, "answer": answer, "files": files}
-    command = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
-               "--ephemeral", "--ignore-user-config", "--strict-config",
-               "-c", 'web_search="disabled"', "-c", "features.shell_tool=false",
-               "--output-schema", str(Path(__file__).resolve().parent.parent / "prompts" / "evaluate_skill_schema.json"),
-               "--output-last-message", str(output), "--cd", str(trial)]
-    prompt = (Path(__file__).resolve().parent.parent / "prompts" / "evaluate_skill.md").read_text(encoding="utf-8")
-    run(command, cwd=trial, input_text=prompt + "\n\n<input_json>\n"
-        + json.dumps(payload, ensure_ascii=False) + "\n</input_json>\n", timeout=900, env=_codex_env())
-    judgment = json.loads(output.read_text(encoding="utf-8"))
+    judgment = _model_json("evaluate_skill.md", "evaluate_skill_schema.json", "judge.json", trial,
+                           payload, search=False, cache=False)
     if judgment.get("verdict") not in {"pass", "review"} or not isinstance(judgment.get("gaps"), list):
         raise WorkflowError("El evaluador no devolvió un veredicto válido")
     return judgment
@@ -125,7 +115,7 @@ def evaluate(config: Config, item_id: str, scenario: str, expected: str) -> Path
     report_path = trial / "report.json"
     _write_json(report_path, {"status": "running", "revision": revision, "scenario": scenario,
                               "expected": expected, "skill_path": str(path)})
-    with tempfile.TemporaryDirectory(prefix="skill-trial-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="skill-trial-", ignore_cleanup_errors=True) as tmp:
         workspace = Path(tmp) / "workspace"
         workspace.mkdir()
         output = Path(tmp) / "answer.txt"
@@ -134,12 +124,11 @@ def evaluate(config: Config, item_id: str, scenario: str, expected: str) -> Path
                   "Crea los archivos mínimos que demuestren el resultado.\n\n"
                   f"<skill>\n{skill}\n</skill>\n\n<caso>\n{scenario}\n</caso>\n\n"
                   f"<resultado_esperado>\n{expected}\n</resultado_esperado>")
-        command = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check",
-                   "--ephemeral", "--ignore-user-config", "--strict-config",
-                   "-c", 'web_search="disabled"', "--output-last-message", str(output),
-                   "--cd", str(workspace)]
+        backend = get_backend(getattr(config, "harness", "codex"), getattr(config, "harness_command", ()),
+                              getattr(config, "harness_model", None))
         try:
-            run(command, cwd=workspace, input_text=prompt, timeout=900, env=_codex_env())
+            answer = backend.run_trial(prompt=prompt, workspace=workspace, output_file=output,
+                                       runner=lambda *a, **k: run(*a, **k))
             files: dict[str, str] = {}
             total_size = 0
             for file in workspace.rglob("*"):
@@ -153,13 +142,16 @@ def evaluate(config: Config, item_id: str, scenario: str, expected: str) -> Path
                     if total_size > 200_000:
                         raise WorkflowError("La prueba excedió el límite de 200 KB total")
                     files[relative] = file.read_text(encoding="utf-8", errors="replace")
-            answer = output.read_text(encoding="utf-8") if output.exists() else ""
             judgment = _judge(trial, scenario, expected, answer, files)
             _write_json(report_path, {"status": "review", "revision": revision,
                                       "scenario": scenario, "expected": expected,
                                       "skill_path": str(path), "answer": answer, "files": files,
                                       "judgment": judgment})
-        except (WorkflowError, OSError) as exc:
+        except TrialNotSupported as exc:
+            _write_json(report_path, {"status": "failed", "revision": revision,
+                                      "scenario": scenario, "expected": expected, "error": str(exc)})
+            raise WorkflowError(str(exc)) from exc
+        except (WorkflowError, OSError, ValueError) as exc:
             _write_json(report_path, {"status": "failed", "revision": revision,
                                       "scenario": scenario, "expected": expected, "error": str(exc)})
             raise
@@ -200,7 +192,7 @@ def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
     approved_skill = approved / "SKILL.md"
     if approved.exists() or approved.is_symlink():
         raise WorkflowError(f"Ya hay otra skill aprobada con el nombre {name}")
-    destinations = targets or [Path.home() / ".codex" / "skills", Path.home() / ".agents" / "skills"]
+    destinations = install_targets(config, targets)
     for root in destinations:
         target = root.expanduser() / name / "SKILL.md"
         if target.parent.exists() or target.parent.is_symlink():

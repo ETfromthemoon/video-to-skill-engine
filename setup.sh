@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 skip_model=0
 skip_drive=0
 autostart=1
+harness=
 inbox_dir=
 while [ "$#" -gt 0 ]; do
     option=$1
@@ -12,6 +13,7 @@ while [ "$#" -gt 0 ]; do
         --skip-model-download) skip_model=1 ;;
         --skip-drive-desktop) skip_drive=1 ;;
         --no-autostart) autostart=0 ;;
+        --harness) shift; harness=${1:-}; [ -n "$harness" ] || { echo 'Falta el nombre después de --harness' >&2; exit 2; } ;;
         --inbox) shift; inbox_dir=${1:-}; [ -n "$inbox_dir" ] || { echo 'Falta la ruta después de --inbox' >&2; exit 2; } ;;
         *) echo "Opción desconocida: $option" >&2; exit 2 ;;
     esac
@@ -83,9 +85,35 @@ esac
     exit 1
 }
 
+# ---- coding agent (harness) -------------------------------------------------------------
+# Order: --harness flag, existing config.local.json, first CLI found, then ask.
+if [ -z "$harness" ] && [ -f config.local.json ]; then
+    harness=$(sed -n 's/.*"harness"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' config.local.json | head -n 1)
+fi
+if [ -z "$harness" ]; then
+    for candidate in codex claude opencode; do
+        if command -v "$candidate" >/dev/null 2>&1; then harness=$candidate; break; fi
+    done
+fi
+if [ -z "$harness" ]; then
+    if [ ! -t 0 ]; then
+        echo 'No se encontró ningún agente de código. Indica uno con --harness codex|claude|opencode|custom.' >&2
+        exit 1
+    fi
+    echo '¿Qué agente de código usarás?  1) Codex  2) Claude Code  3) OpenCode  4) Otro (custom)'
+    printf 'Elige 1-4: '
+    IFS= read -r choice
+    case "$choice" in
+        1) harness=codex ;; 2) harness=claude ;; 3) harness=opencode ;; 4) harness=custom ;;
+        *) echo 'Opción no válida.' >&2; exit 2 ;;
+    esac
+fi
+case "$harness" in codex|claude|opencode|custom) ;; *) echo "Agente no soportado: $harness" >&2; exit 2 ;; esac
+echo "Agente de código: $harness"
+
 case "$platform" in
     Darwin)
-        command -v codex >/dev/null 2>&1 || brew install --cask codex
+        if [ "$harness" = codex ]; then command -v codex >/dev/null 2>&1 || brew install --cask codex; fi
         # Watch Skill's portable macOS download can disappear upstream.
         # Homebrew supplies ffprobe for the native Intel/Apple Silicon platform.
         command -v ffprobe >/dev/null 2>&1 || brew install ffmpeg
@@ -94,7 +122,7 @@ case "$platform" in
         fi
         ;;
     Linux)
-        if ! command -v codex >/dev/null 2>&1; then
+        if [ "$harness" = codex ] && ! command -v codex >/dev/null 2>&1; then
             command -v curl >/dev/null 2>&1 || install_linux_package curl
             installer=$(mktemp)
             trap 'rm -f "$installer"' EXIT HUP INT TERM
@@ -109,8 +137,17 @@ case "$platform" in
         ;;
 esac
 
-command -v codex >/dev/null 2>&1 || { echo 'Falta Codex CLI; abre otra terminal y repite ./setup.sh.' >&2; exit 1; }
-codex --version >/dev/null
+case "$harness" in
+    codex)
+        command -v codex >/dev/null 2>&1 || { echo 'Falta Codex CLI; abre otra terminal y repite ./setup.sh.' >&2; exit 1; }
+        codex --version >/dev/null ;;
+    claude)
+        command -v claude >/dev/null 2>&1 || { echo 'Falta Claude Code. Instálalo según https://code.claude.com/docs, ejecuta claude una vez y repite ./setup.sh.' >&2; exit 1; } ;;
+    opencode)
+        command -v opencode >/dev/null 2>&1 || { echo 'Falta OpenCode. Instálalo según https://opencode.ai/docs, configura un proveedor y repite ./setup.sh.' >&2; exit 1; } ;;
+    custom)
+        echo 'Agente personalizado: define harness_command en config.local.json al terminar (ver README).' ;;
+esac
 
 if [ ! -x .venv/bin/python ]; then
     if ! "$python_cmd" -m venv .venv; then
@@ -149,8 +186,8 @@ if [ -z "$inbox_dir" ]; then
     printf 'Ruta local de la carpeta donde llegarán los videos: '
     IFS= read -r inbox_dir
 fi
-.venv/bin/python -m reel_skill_factory configure --inbox "$inbox_dir"
-if ! codex login status >/dev/null 2>&1; then
+.venv/bin/python -m reel_skill_factory configure --inbox "$inbox_dir" --harness "$harness"
+if [ "$harness" = codex ] && ! codex login status >/dev/null 2>&1; then
     if [ ! -t 0 ]; then echo 'Inicia sesión con codex login y repite el instalador.' >&2; exit 1; fi
     echo 'Completa el inicio de sesión de Codex.'
     codex login

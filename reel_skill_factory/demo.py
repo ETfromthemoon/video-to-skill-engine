@@ -119,7 +119,7 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
                "source_map": {"thesis": source_map.get("thesis", ""), "lessons": source_map.get("lessons", [])}}
     if prior_feedback:
         payload["prior_demo_feedback"] = prior_feedback
-    with tempfile.TemporaryDirectory(prefix="skill-demo-") as temp:
+    with tempfile.TemporaryDirectory(prefix="skill-demo-", ignore_cleanup_errors=True) as temp:
         workdir = Path(temp)
         demo = _model_json("auto_demo.md", "auto_demo_schema.json", "demo.json", workdir, payload,
                            search=False, cache=False)

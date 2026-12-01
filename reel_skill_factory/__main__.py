@@ -14,6 +14,7 @@ from .worker import ProcessOptions, print_status, process_inbox
 from .vault import write_vault
 from .vault_server import serve
 from .lifecycle import activate, evaluate, rename_installed, sync_approved
+from .harness import HARNESS_NAMES, detect_harnesses, profiles
 from .setup_config import configure
 from .worker import JOBS_DIR, STATE_DIR, load_state
 
@@ -34,6 +35,9 @@ def main() -> int:
     doctor.add_argument("--url", help="Reel público para probar acceso de yt-dlp")
     configuration = sub.add_parser("configure", help="guarda la carpeta de entrada privada")
     configuration.add_argument("--inbox", required=True, type=Path)
+    configuration.add_argument("--harness", choices=HARNESS_NAMES,
+                               help="agente de código que usarás: codex, claude, opencode o custom")
+    sub.add_parser("harnesses", help="muestra los agentes de código detectados en este equipo")
     once = sub.add_parser("once", help="procesa videos y enlaces nuevos una vez")
     once.add_argument("--retry-failed", action="store_true")
     retry = sub.add_parser("retry", help="reprocesa un video concreto, incluso si necesita revisión")
@@ -69,7 +73,13 @@ def main() -> int:
     if args.command == "doctor":
         return diagnose(args.config, preinstall=args.preinstall, sample_url=args.url)
     if args.command == "configure":
-        print(configure(args.config, args.inbox))
+        print(configure(args.config, args.inbox, harness=args.harness))
+        return 0
+    if args.command == "harnesses":
+        found = detect_harnesses()
+        for name, profile in profiles().items():
+            mark = "detectado" if name in found else ("configurable" if name == "custom" else "no encontrado")
+            print(f"{name:9} {profile.label:22} {mark}")
         return 0
     if args.command == "status":
         print_status(args.item_id)
@@ -104,8 +114,9 @@ def main() -> int:
             print(path)
         return 0
     if args.command == "sync-skills":
-        library = load_config(args.config).library_dir if args.config.is_file() else None
-        installed = sync_approved(library_dir=library, targets=args.target)
+        sync_config = load_config(args.config) if args.config.is_file() else None
+        installed = sync_approved(library_dir=sync_config.library_dir if sync_config else None,
+                                  targets=args.target, config=sync_config)
         print(f"{len(installed)} instalaciones verificadas" if installed else "No hay skills aprobadas todavía")
         return 0
     if args.command == "retry":

@@ -4,6 +4,8 @@ import json
 import math
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -15,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from . import backends
 from .fsutil import atomic_write_text
+import contextlib
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,8 +54,17 @@ class Config:
     review_whisper_model: str | None = None
     visual_max_frames: int = 48
     library_dir: Path = DEFAULT_LIBRARY
-    model_backend: str = "codex"
+    harness: str = "codex"
     model_cache: bool = True
+    harness_command: tuple[str, ...] = ()
+    skill_dirs: tuple[Path, ...] = ()
+    invocation_hint: str | None = None
+    harness_model: str | None = None
+
+    @property
+    def model_backend(self) -> str:
+        """Backwards-compatible name for ``harness``."""
+        return self.harness
 
 
 @dataclass(frozen=True)
@@ -90,14 +102,39 @@ _FIELDS = (
            "poll_seconds debe ser un número entero de al menos 15"),
     _Field("visual_max_frames", 48, _as_int, lambda v: 3 <= v <= 96,
            "visual_max_frames debe ser un número entero entre 3 y 96"),
-    _Field("model_backend", "codex", str, lambda v: v in backends.BACKEND_NAMES,
-           "model_backend debe ser " + " o ".join(backends.BACKEND_NAMES)),
+    _Field("harness", "codex", str, lambda v: v in backends.BACKEND_NAMES,
+           "harness debe ser " + ", ".join(backends.BACKEND_NAMES)),
     _Field("model_cache", True, _as_bool, lambda v: True, "model_cache debe ser true o false"),
+    _Field("harness_command", (), lambda v: _as_str_tuple(v), lambda v: True,
+           "harness_command debe ser una lista de textos, por ejemplo [\"mi-cli\", \"--json\", \"{prompt_file}\"]"),
+    _Field("skill_dirs", (), lambda v: tuple(_absolute_dir(x) for x in _as_str_tuple(v)), lambda v: True,
+           "skill_dirs debe ser una lista de rutas absolutas"),
+    _Field("invocation_hint", None, _identity,
+           lambda v: v is None or (isinstance(v, str) and "{name}" in v and len(v) <= 40),
+           "invocation_hint debe contener {name}, por ejemplo \"/{name}\""),
+    _Field("harness_model", None, _identity,
+           lambda v: v is None or (isinstance(v, str) and 0 < len(v) <= 120 and not v.startswith("-")),
+           "harness_model debe ser el nombre de un modelo, por ejemplo \"provider/model\""),
 )
+
+
+def _as_str_tuple(value: Any) -> tuple[str, ...]:
+    if value is None or value == ():
+        return ()
+    if not isinstance(value, (list, tuple)) or not all(isinstance(x, str) and x for x in value):
+        raise ValueError("se esperaba una lista de textos")
+    return tuple(value)
+
+
+def _absolute_dir(value: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError("ruta relativa")
+    return path
 
 # Model settings for this process. Entry points call configure_models(config);
 # until then the default backend is used and the cache stays off.
-_ACTIVE: dict[str, Any] = {"backend": "codex", "cache": False}
+_ACTIVE: dict[str, Any] = {"backend": "codex", "cache": False, "command": (), "model": None}
 
 
 # Cache files written during the current generate() call; removed if validation fails,
@@ -107,7 +144,9 @@ _PENDING_CACHE: list[Path] = []
 
 def configure_models(config: Config) -> None:
     """Apply the user's backend and cache choice to every later model call."""
-    _ACTIVE.update(backend=config.model_backend, cache=config.model_cache)
+    _ACTIVE.update(backend=getattr(config, "harness", None) or config.model_backend,
+                   cache=config.model_cache, command=tuple(getattr(config, "harness_command", ()) or ()),
+                   model=getattr(config, "harness_model", None))
 
 
 def load_config(path: Path) -> Config:
@@ -119,6 +158,8 @@ def load_config(path: Path) -> Config:
         raise WorkflowError(f"{path} debe contener un objeto JSON")
     if "repository" in data or "base_branch" in data:
         raise WorkflowError("La configuración antigua de GitHub ya no se usa; elimina repository y base_branch")
+    if "model_backend" in data and "harness" not in data:  # older config files
+        data = {**data, "harness": data["model_backend"]}
     values: dict[str, Any] = {}
     for field in _FIELDS:
         try:
@@ -137,6 +178,8 @@ def load_config(path: Path) -> Config:
     library = library.resolve()
     if library.is_relative_to(ROOT.resolve()) or library.is_relative_to(inbox.resolve()):
         raise WorkflowError("library_dir debe quedar fuera del repositorio y de la carpeta de entrada")
+    if values["harness"] == "custom" and not values["harness_command"]:
+        raise WorkflowError("harness custom requiere harness_command en config.local.json")
     return Config(inbox_dir=inbox.resolve(), library_dir=library, **values)
 
 
@@ -225,13 +268,73 @@ def find_reel_url(text: str) -> tuple[str, str]:
     return find_source_url(text)
 
 
+def _failure_reason(stdout: str, stderr: str) -> str:
+    """Short reason for a failed CLI call.
+
+    Some CLIs (claude -p, opencode run) report the reason on stdout as JSON
+    instead of stderr; extract the message rather than raw HTTP noise.
+    """
+    if stderr.strip():
+        return stderr.strip()[-800:]
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            message = backends._event_error(event) or (event.get("result") if event.get("is_error") else None)
+            if message:
+                return str(message)[:800]
+    return stdout.strip()[-800:]
+
+
+def _resolve_executable(command: list[str], env: dict[str, str] | None) -> list[str]:
+    """Resolve the program like a shell would (PATHEXT on Windows: npm installs ``tool.cmd``)."""
+    if not command or os.path.dirname(command[0]):
+        return command
+    found = shutil.which(command[0], path=(env or os.environ).get("PATH"))
+    return [found, *command[1:]] if found else command
+
+
+def _kill_tree(process: subprocess.Popen) -> None:
+    """Kill a CLI and everything it spawned.
+
+    npm installs CLIs on Windows as ``tool.cmd`` wrappers: killing only the
+    wrapper orphans the real process, which keeps the pipes open and hangs
+    the worker forever. On POSIX the child runs in its own session.
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True,
+                           check=False, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]
+    except (OSError, subprocess.SubprocessError):
+        process.kill()
+
+
+def _run_process(command: list[str], *, cwd: Path | None, input_text: str | None, timeout: int,
+                 env: dict[str, str] | None) -> subprocess.CompletedProcess:
+    """subprocess.run with a timeout that also kills grandchildren."""
+    process = subprocess.Popen(command, cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace",
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                               start_new_session=os.name != "nt")
+    try:
+        stdout, stderr = process.communicate(input_text, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(process)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=10)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def run(command: list[str], *, cwd: Path | None = None, input_text: str | None = None,
         timeout: int = 900, env: dict[str, str] | None = None) -> str:
     try:
-        result = subprocess.run(command, cwd=cwd, input=input_text, text=True,
-                                encoding="utf-8", errors="replace", capture_output=True,
-                                timeout=timeout, check=False, env=env,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = _run_process(_resolve_executable(command, env), cwd=cwd, input_text=input_text,
+                              timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise TransientError(f"Falló {command[0]}: tiempo agotado ({timeout} s)") from exc
     except FileNotFoundError as exc:
@@ -240,7 +343,7 @@ def run(command: list[str], *, cwd: Path | None = None, input_text: str | None =
         raise TransientError(f"Falló {command[0]}: {exc}") from exc
     if result.returncode:
         # CLI errors can include user data; keep logs short and local.
-        tail = result.stderr[-800:]
+        tail = _failure_reason(result.stdout, result.stderr)
         transient = TRANSIENT_PATTERNS.search(tail) and not PERMANENT_PATTERNS.search(tail)
         error = TransientError if transient else WorkflowError
         raise error(f"Falló {command[0]} (código {result.returncode}): {tail}")
@@ -279,11 +382,11 @@ def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: P
     output_file = workdir / output_name
     # A successful CLI exit without a new answer must never reuse an old draft.
     output_file.unlink(missing_ok=True)
-    backend = backends.get_backend(_ACTIVE["backend"])
+    backend = active_backend()
     cache_file = None
     # Web-search stages are never cached: their answer depends on live results.
     if _ACTIVE["cache"] and cache and not search:
-        cache_file = MODEL_CACHE_DIR / (backends.cache_key(backend.name, prompt, schema_path,
+        cache_file = MODEL_CACHE_DIR / (backends.cache_key(f"{backend.name}:{_ACTIVE['model'] or ''}", prompt, schema_path,
                                                              images, search) + ".json")
     cached = bool(cache_file and cache_file.is_file())
     started = time.monotonic()
@@ -315,6 +418,14 @@ def _discard_pending_cache() -> None:
     for path in _PENDING_CACHE:
         path.unlink(missing_ok=True)
     _PENDING_CACHE.clear()
+
+
+def active_backend() -> backends.ModelBackend:
+    """Backend for the harness chosen by configure_models (Codex until configured)."""
+    try:
+        return backends.get_backend(_ACTIVE["backend"], _ACTIVE["command"], _ACTIVE["model"])
+    except ValueError as exc:
+        raise WorkflowError(str(exc)) from exc
 
 
 def transcript_timestamps(transcript: str) -> set[str]:

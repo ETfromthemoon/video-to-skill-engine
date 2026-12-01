@@ -8,7 +8,7 @@ Teléfono → Drive → carpeta local
   → worker.py + state_store.py: exclusión mutua, estado SQLite, intentos y reintentos automáticos de fallos transitorios
   → visual.py + Watch Skill: video, frames, OCR y subtítulos
   → transcribe_media.py: FFmpeg/Whisper si no hay subtítulos
-  → core.py + backends.py (Codex o Claude Code): mapa, skill y revisión de fidelidad, con caché y métricas por etapa
+  → core.py + harness.py + backends.py (Codex, Claude Code, OpenCode o comando propio): mapa, skill y revisión de fidelidad, con caché y métricas por etapa
   → library.py: borrador privado fuera del repositorio
   → vault.py/vault_server.py: revisión local
   → demo.py: demostración y revisión automática del borrador

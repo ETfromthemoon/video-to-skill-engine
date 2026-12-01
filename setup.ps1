@@ -2,7 +2,9 @@ param(
     [switch]$SkipModelDownload,
     [switch]$SkipDriveDesktop,
     [string]$InboxDir,
-    [switch]$NoAutostart
+    [switch]$NoAutostart,
+    [ValidateSet('', 'codex', 'claude', 'opencode', 'custom')]
+    [string]$Harness = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -78,7 +80,42 @@ $diskCheck = @($python.Prefix) + @('-c', 'import shutil,sys; sys.exit(0 if shuti
 & $python.Command @diskCheck
 if ($LASTEXITCODE -ne 0) { throw 'Se necesitan al menos 3 GB libres para instalar Whisper y su modelo.' }
 
-Ensure-Tool 'codex' 'OpenAI.Codex'
+# ---- coding agent (harness): -Harness, existing config, first CLI found, then ask ----
+$configPath = Join-Path $PSScriptRoot 'config.local.json'
+if (-not $Harness -and (Test-Path -LiteralPath $configPath)) {
+    $existing = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    if ($existing.PSObject.Properties.Name -contains 'harness') { $Harness = $existing.harness }
+}
+if (-not $Harness) {
+    foreach ($candidate in @('codex', 'claude', 'opencode')) {
+        if (Get-Command $candidate -ErrorAction SilentlyContinue) { $Harness = $candidate; break }
+    }
+}
+if (-not $Harness) {
+    if ([Console]::IsInputRedirected) {
+        throw 'No se encontró ningún agente de código. Indica uno con -Harness codex|claude|opencode|custom.'
+    }
+    Write-Host '¿Qué agente de código usarás?  1) Codex  2) Claude Code  3) OpenCode  4) Otro (custom)'
+    $choice = Read-Host 'Elige 1-4'
+    $Harness = @{ '1' = 'codex'; '2' = 'claude'; '3' = 'opencode'; '4' = 'custom' }[$choice]
+    if (-not $Harness) { throw 'Opción no válida.' }
+}
+if (@('codex', 'claude', 'opencode', 'custom') -notcontains $Harness) { throw "Agente no soportado: $Harness" }
+Write-Host "Agente de código: $Harness"
+switch ($Harness) {
+    'codex' { Ensure-Tool 'codex' 'OpenAI.Codex' }
+    'claude' {
+        if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+            throw 'Falta Claude Code. Instálalo según https://code.claude.com/docs, ejecuta claude una vez y repite ./setup.ps1.'
+        }
+    }
+    'opencode' {
+        if (-not (Get-Command opencode -ErrorAction SilentlyContinue)) {
+            throw 'Falta OpenCode. Instálalo según https://opencode.ai/docs, configura un proveedor y repite ./setup.ps1.'
+        }
+    }
+    'custom' { Write-Host 'Agente personalizado: define harness_command en config.local.json al terminar (ver README).' }
+}
 
 if (-not $SkipDriveDesktop) {
     $driveLocation = Join-Path $env:ProgramFiles 'Google\Drive File Stream'
@@ -115,11 +152,11 @@ if (-not $InboxDir) {
         $InboxDir = Read-Host 'Pega aquí la ruta de esa carpeta EN ESTE COMPUTADOR'
     }
 }
-& $venvPython -m reel_skill_factory configure --inbox $InboxDir
+& $venvPython -m reel_skill_factory configure --inbox $InboxDir --harness $Harness
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo configurar la carpeta de entrada.' }
 
-& codex login status *> $null
-if ($LASTEXITCODE -ne 0) {
+if ($Harness -eq 'codex') { & codex login status *> $null }
+if ($Harness -eq 'codex' -and $LASTEXITCODE -ne 0) {
     if ([Console]::IsInputRedirected) {
         throw 'Inicia sesión con codex login y repite el instalador.'
     }

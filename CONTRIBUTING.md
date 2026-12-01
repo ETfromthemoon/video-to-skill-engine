@@ -18,6 +18,10 @@ coverage report --fail-under=65
 
 El CI ejecuta lo mismo en Windows, macOS y Linux con Python 3.11, 3.12 y 3.13.
 
+## Neutralidad de harness
+
+Nada fuera de `harness.py` y `backends.py` debe nombrar una CLI concreta. Para añadir un agente: crea su perfil en `harness.py` (ejecutable, carpetas de skills, invocación, si soporta la prueba adicional) y su adaptador en `backends.py`, que debe correr el modelo **sin herramientas de escritura, shell ni red** salvo en las etapas con búsqueda web. Textos de interfaz y documentación hablan de «tu agente de código».
+
 ## Seguridad
 
 - La bóveda escucha solo en `127.0.0.1`. Toda ruta nueva debe pasar por la validación de `Host` y responder con `SECURITY_HEADERS`.

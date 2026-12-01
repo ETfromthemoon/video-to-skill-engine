@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -94,24 +95,46 @@ class RunClassificationTests(unittest.TestCase):
         return subprocess.CompletedProcess([], returncode, stdout="", stderr=stderr)
 
     def test_rate_limit_is_transient(self):
-        with patch.object(core.subprocess, "run", return_value=self.fake(1, "Error: 429 rate limit")):
+        with patch.object(core, "_run_process", return_value=self.fake(1, "Error: 429 rate limit")):
             with self.assertRaises(TransientError):
                 core.run(["codex"])
 
     def test_other_errors_are_permanent(self):
-        with patch.object(core.subprocess, "run", return_value=self.fake(2, "invalid schema")):
+        with patch.object(core, "_run_process", return_value=self.fake(2, "invalid schema")):
             with self.assertRaises(WorkflowError) as caught:
                 core.run(["codex"])
         self.assertNotIsInstance(caught.exception, TransientError)
 
     def test_timeout_is_transient_and_missing_tool_is_not(self):
-        with patch.object(core.subprocess, "run", side_effect=subprocess.TimeoutExpired("codex", 1)):
+        with patch.object(core, "_run_process", side_effect=subprocess.TimeoutExpired("codex", 1)):
             with self.assertRaises(TransientError):
                 core.run(["codex"])
-        with patch.object(core.subprocess, "run", side_effect=FileNotFoundError()):
+        with patch.object(core, "_run_process", side_effect=FileNotFoundError()):
             with self.assertRaises(WorkflowError) as caught:
                 core.run(["codex"])
         self.assertNotIsInstance(caught.exception, TransientError)
+
+
+class ProcessTreeTests(unittest.TestCase):
+    def test_timeout_kills_grandchildren(self):
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "alive.txt"
+            # parent spawns a long-lived child; the timeout must kill both.
+            child = ("import time, pathlib; time.sleep(3); "
+                     f"pathlib.Path({str(marker)!r}).write_text('vivo')")
+            parent = ("import subprocess, sys, time; "
+                      f"subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)")
+            started = time.monotonic()
+            with self.assertRaises(TransientError):
+                core.run([sys.executable, "-c", parent], timeout=1)
+            self.assertLess(time.monotonic() - started, 20)
+            time.sleep(4)
+            self.assertFalse(marker.exists(), "el proceso nieto sobrevivió al tiempo agotado")
+
+    def test_resolves_windows_cmd_wrappers(self):
+        with patch.object(core.shutil, "which", return_value=r"C:\npm\tool.cmd"):
+            self.assertEqual(core._resolve_executable(["tool", "-x"], None), [r"C:\npm\tool.cmd", "-x"])
+        self.assertEqual(core._resolve_executable([r"C:\abs\tool.exe"], None), [r"C:\abs\tool.exe"])
 
 
 class SourceUrlTests(unittest.TestCase):
@@ -195,7 +218,8 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(command[:4], ["claude", "-p", "--output-format", "json"])
             self.assertIn("Read", command[command.index("--allowedTools") + 1])
             self.assertNotIn("WebSearch", command[command.index("--allowedTools") + 1])
-            self.assertIn(str(image), kwargs["input_text"])
+            self.assertIn("frames/001.png", kwargs["input_text"])
+            self.assertTrue((folder / "frames" / "001.png").is_file())
 
     def test_claude_backend_surfaces_errors(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -266,7 +290,7 @@ class BackendTests(unittest.TestCase):
 
     def test_permanent_download_errors_are_not_transient(self):
         fake = subprocess.CompletedProcess([], 1, stdout="", stderr="ERROR: Video unavailable. Connection reset")
-        with patch.object(core.subprocess, "run", return_value=fake), self.assertRaises(WorkflowError) as caught:
+        with patch.object(core, "_run_process", return_value=fake), self.assertRaises(WorkflowError) as caught:
             core.run(["yt-dlp"])
         self.assertNotIsInstance(caught.exception, TransientError)
 

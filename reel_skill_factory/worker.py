@@ -167,7 +167,7 @@ def _analyze(item: InboxItem, model: str, job_dir: Path, visual: dict, *,
              use_saved: bool = False, force_whisper: bool = False,
              feedback: str | None = None) -> tuple[dict, dict]:
     attempt = _attempt_dir(job_dir, "edited" if use_saved else model)
-    with tempfile.TemporaryDirectory(prefix="reel-skill-") as temp:
+    with tempfile.TemporaryDirectory(prefix="reel-skill-", ignore_cleanup_errors=True) as temp:
         workdir = Path(temp)
         if use_saved:
             transcript = _saved_transcript(job_dir)
@@ -293,7 +293,7 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
     if options.feedback and (not options.refresh_draft or not 10 <= len(options.feedback.strip()) <= 2000):
         raise WorkflowError("La corrección requiere --refresh-draft y un comentario de 10 a 2000 caracteres")
     config = load_config(config_path)
-    if hasattr(config, "model_backend"):
+    if hasattr(config, "model_cache"):
         configure_models(config)
     count = failures = 0
     found_target = False

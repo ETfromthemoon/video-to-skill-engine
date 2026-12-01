@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 from .core import Config, WorkflowError, load_config, normalize_source_url
+from .harness import detect_harnesses, get_profile
+from .lifecycle import install_targets
 
 
 def _tool(name: str) -> str | None:
@@ -63,6 +65,35 @@ def _memory_gb() -> float | None:
     return None
 
 
+def _check_harness(config: Config | None, report) -> None:
+    """Check only the harness the user chose; nothing here assumes Codex."""
+    name = config.harness if config else (detect_harnesses() or ["codex"])[0]
+    profile = get_profile(name)
+    if name == "custom":
+        command = config.harness_command if config else ()
+        found = _tool(command[0]) if command else None
+        report("OK" if found else "FALTA", "Comando personalizado", found or "revisa harness_command")
+    else:
+        found = _tool(profile.executable or name)
+        report("OK" if found else "FALTA", profile.label, found or profile.install_hint)
+        if found and name == "codex":
+            report("OK" if _probe(["codex", "login", "status"]) else "FALTA", "Codex login", "usa codex login si falta")
+            help_text = _output(["codex", "exec", "--help"]) or ""
+            required = ("--image", "--output-schema", "--ephemeral", "--ignore-user-config", "--strict-config")
+            missing = [flag for flag in required if flag not in help_text]
+            report("FALTA" if missing else "OK", "Codex compatible",
+                   "actualiza Codex CLI; faltan: " + ", ".join(missing) if missing else "opciones del motor disponibles")
+        elif found:
+            report("OK" if _probe([profile.executable or name, "--version"]) else "REVISAR",
+                   f"{profile.label} operativo", profile.install_hint)
+    if not profile.supports_trial:
+        report("REVISAR", "Prueba adicional (evaluate)",
+               f"{profile.label} no ofrece un sandbox de escritura acotado; usa la demostración automática")
+    others = [n for n in detect_harnesses() if n != name]
+    if others:
+        report("OK", "Otros agentes detectados", ", ".join(others) + " (cámbialo con harness en config.local.json)")
+
+
 def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | None = None) -> int:
     hard_fail = False
 
@@ -106,34 +137,16 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
             report("OK", "Biblioteca privada", str(config.library_dir))
             report("OK", "Whisper de revisión", config.review_whisper_model or "desactivado")
             report("OK", "Límite de frames", str(config.visual_max_frames))
-            report("OK", "Motor de modelo", config.model_backend
+            report("OK", "Agente de código", get_profile(config.harness).label
                    + (" con caché" if config.model_cache else " sin caché"))
+            report("OK", "Carpetas de skills", ", ".join(map(str, install_targets(config))))
         except WorkflowError as exc:
             report("FALTA", "Configuración", str(exc))
     else:
         report("REVISAR" if preinstall else "FALTA", "Configuración",
                f"copia config.example.json a {config_path.name} y edita sus valores")
 
-    backend = config.model_backend if config else "codex"
-    if backend == "claude":
-        found = _tool("claude")
-        report("OK" if found else "FALTA", "Claude Code CLI", found or "instala Claude Code y ejecuta claude una vez")
-        if found:
-            report("OK" if _probe(["claude", "--version"]) else "FALTA", "Claude Code operativo",
-                   "inicia sesión ejecutando claude en una terminal")
-        report("OK" if _tool("codex") else "REVISAR", "Codex para «evaluate»",
-               "la prueba adicional opcional usa el sandbox de Codex; sin Codex, usa la demostración automática")
-    elif not _tool("codex"):
-        report("FALTA", "codex", "no encontrado en PATH")
-    else:
-        report("OK", "codex", _tool("codex") or "")
-        report("OK" if _probe(["codex", "login", "status"]) else "FALTA", "Codex login",
-               "usa codex login si falta")
-        help_text = _output(["codex", "exec", "--help"]) or ""
-        required = ("--image", "--output-schema", "--ephemeral", "--ignore-user-config", "--strict-config")
-        missing = [flag for flag in required if flag not in help_text]
-        report("FALTA" if missing else "OK", "Codex compatible",
-               "actualiza Codex CLI; faltan: " + ", ".join(missing) if missing else "opciones del motor disponibles")
+    _check_harness(config, report)
 
     if sample_url:
         try:

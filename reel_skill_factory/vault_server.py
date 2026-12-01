@@ -13,6 +13,7 @@ from pathlib import Path
 from collections.abc import Callable
 from urllib.parse import parse_qs
 
+from . import harness
 from .core import WorkflowError, configure_models, load_config
 from .demo import create_demo, read_demo, skill_revision
 from .fsutil import atomic_write_json
@@ -212,7 +213,10 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             self.send_error(404)
 
         def page(self) -> None:
-            html = render_vault(load_state(), JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts())
+            profile = harness.get_profile(app.config.harness)
+            html = render_vault(load_state(), JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts(),
+                                invocation=app.config.invocation_hint or profile.invocation,
+                                harness_label=profile.label)
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; frame-src 'self'; "
                                            "style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})

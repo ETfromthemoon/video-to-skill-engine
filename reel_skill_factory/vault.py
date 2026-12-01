@@ -33,7 +33,9 @@ def _list(value: object) -> list:
 
 
 def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | None = None,
-                 activity: dict | None = None) -> str:
+                 activity: dict | None = None, invocation: str = "{name}",
+                 harness_label: str = "tu agente de código") -> str:
+    """Render the vault. ``invocation`` is the harness format, e.g. "/{name}" or "${name}"."""
     cards = []
     opened = False
     for item_id, record in sorted(state.items(), reverse=True):
@@ -75,7 +77,8 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
         if isinstance(source_map, dict) and source_map.get("thesis"):
             link += f'<p><strong>El video enseña:</strong> {_text(source_map["thesis"])}</p>'
         if activated and skill_name:
-            link += f'<p class="hint"><strong>Para usarla en Codex:</strong> <code>${_text(skill_name)}</code></p>'
+            link += (f'<p class="hint"><strong>Para usarla en {_text(harness_label)}:</strong> '
+                     f'<code>{_text(invocation.replace("{name}", skill_name))}</code></p>')
         activity_text = (activity or {}).get(item_id)
         if activity_text:
             link += f'<p class="meta">{_text(activity_text)}</p>'
@@ -164,7 +167,8 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                          f'<input type="hidden" name="item_id" value="{_text(item_id)}">'
                          f'<label>Nombre de la skill<input name="skill_name" value="{_text(skill_name)}" '
                          'pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="48" required></label>'
-                         '<p class="meta">Después podrás usarla en Codex escribiendo $nombre.</p>'
+                         f'<p class="meta">Después podrás usarla en {_text(harness_label)} escribiendo '
+                         f'<code>{_text(invocation.replace("{name}", "nombre"))}</code>.</p>'
                          + ('' if passed else
                             '<label class="warning"><input type="checkbox" name="accept_gaps" value="1" required> '
                             'Revisé los puntos pendientes y acepto instalarla con esos vacíos</label>')

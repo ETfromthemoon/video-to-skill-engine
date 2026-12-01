@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from reel_skill_factory.core import generate, run
+from reel_skill_factory.core import configure_models, generate, load_config, run
 from reel_skill_factory.visual import inspect_video
 
 
@@ -22,6 +22,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / '.local-state' / 'benchmark')
     args = parser.parse_args()
+    config_file = ROOT / "config.local.json"
+    if config_file.is_file():
+        configure_models(load_config(config_file))  # benchmark the user's own harness
     args.output.mkdir(parents=True, exist_ok=True)
     cases = [
         ('ordered-method', '[00:01] Para revisar un formulario, primero envíalo vacío y comprueba que cada error aparezca junto al campo.\n[00:05] Después rellénalo correctamente y verifica que aparezca una confirmación. No basta con que el botón cambie de color.',
