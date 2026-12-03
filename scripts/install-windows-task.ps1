@@ -41,7 +41,8 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhen
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($trigger, $repeat) -Principal $principal `
     -Settings $settings -Description 'Procesa videos y enlaces sincronizados con Google Drive.' -Force | Out-Null
 if (-not $existing) { Start-ScheduledTask -TaskName $TaskName }
-& $venvPython -m reel_skill_factory vault | Out-Null
+Push-Location $repoRoot
+try { & $venvPython -m reel_skill_factory vault | Out-Null } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear la bóveda local.' }
 $vaultUrl = 'http://127.0.0.1:8766/'
 $shell = New-Object -ComObject WScript.Shell
