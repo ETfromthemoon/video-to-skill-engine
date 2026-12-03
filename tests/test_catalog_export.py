@@ -54,7 +54,7 @@ class CatalogExportTests(unittest.TestCase):
         self.assertTrue(entry["evidence"]["demo_matches_revision"])
         self.assertEqual(entry["evidence"]["demo_verdict"], "review")
         self.assertEqual(entry["approval"]["status"], "not_approved")
-        self.assertEqual(entry["paths"]["source"], str(self.skill.parent / "source.md"))
+        self.assertEqual(entry["paths"]["source"], str((self.skill.parent / "source.md").resolve()))
         self.assertEqual(self.snapshot(), before)
 
     def test_sqlite_is_read_only_and_takes_precedence(self):
@@ -126,7 +126,7 @@ class CatalogExportTests(unittest.TestCase):
                    "sha256": hashlib.sha256(approved.read_bytes()).hexdigest(), "accepted_gaps": True})
         entry = self.export()["entries"][0]
         self.assertEqual(entry["status"], "draft")
-        self.assertEqual(entry["paths"]["skill"], str(self.skill))
+        self.assertEqual(entry["paths"]["skill"], str(self.skill.resolve()))
         self.assertEqual(entry["approval"]["status"], "verified")
         self.assertTrue(entry["approval"]["matches_draft"])
         self.assertEqual(entry["evidence"]["demo_verdict"], "review")
