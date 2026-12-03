@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import time
@@ -12,7 +11,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .core import ROOT, TIMESTAMP, WorkflowError, generate, load_config, transcribe
+from . import state_store
+from .core import ROOT, TIMESTAMP, TransientError, WorkflowError, configure_models, generate, load_config, transcribe
+from .fsutil import atomic_write_json, atomic_write_text
 from .library import draft_dir, save_draft
 from .demo import create_demo
 from .inputs import InboxItem, inbox_files, read_inbox_item, rename_input
@@ -21,8 +22,13 @@ from .vault import write_vault
 
 
 STATE_DIR = ROOT / ".local-state"
-STATE_PATH = STATE_DIR / "results.json"
+STATE_PATH = STATE_DIR / "results.sqlite3"
+LEGACY_STATE_PATH = STATE_DIR / "results.json"
 JOBS_DIR = STATE_DIR / "jobs"
+
+# Automatic retries for transient failures (network, timeouts, model quota).
+MAX_AUTO_RETRIES = 3
+RETRY_BASE_SECONDS = 15 * 60
 
 
 @dataclass(frozen=True)
@@ -36,31 +42,61 @@ class ProcessOptions:
 
 
 def _write_text(path: Path, value: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(value, encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_text(path, value)
+
+
+def _refresh_vault(state: dict) -> None:
+    try:
+        write_vault(state, JOBS_DIR, STATE_DIR)
+    except (OSError, ValueError) as exc:
+        print(f"No se pudo actualizar la bóveda local: {exc}", file=sys.stderr, flush=True)
+
+
+def save_state(state: dict) -> None:
+    try:
+        state_store.save_state(STATE_PATH, state)
+    except state_store.StateError as exc:
+        raise WorkflowError(str(exc)) from exc
+    _refresh_vault(state)
 
 
 def _write_json(path: Path, value: dict) -> None:
-    _write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
     if path == STATE_PATH:
-        try:
-            write_vault(value, JOBS_DIR, STATE_DIR)
-        except (OSError, ValueError) as exc:
-            print(f"No se pudo actualizar la bóveda local: {exc}", file=sys.stderr, flush=True)
+        save_state(value)
+        return
+    atomic_write_json(path, value)
 
 
 def load_state() -> dict:
-    if not STATE_PATH.exists():
-        return {}
     try:
-        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise WorkflowError(f"Estado local dañado: {STATE_PATH}: {exc}") from exc
-    if not isinstance(state, dict):
-        raise WorkflowError(f"Estado local inválido: {STATE_PATH}")
-    return state
+        return state_store.load_state(STATE_PATH, LEGACY_STATE_PATH)
+    except state_store.StateError as exc:
+        raise WorkflowError(str(exc)) from exc
+
+
+def retry_delay(attempts: int) -> float:
+    """Exponential backoff: 15 min, 30 min, 60 min..."""
+    return RETRY_BASE_SECONDS * 2 ** max(attempts - 1, 0)
+
+
+def is_auto_retry_due(record: dict, now: float | None = None) -> bool:
+    if record.get("status") != "failed" or not record.get("transient"):
+        return False
+    if int(record.get("attempts", 0)) >= MAX_AUTO_RETRIES:
+        return False
+    return (time.time() if now is None else now) >= float(record.get("next_retry_at", 0))
+
+
+def _failure_record(previous: dict, exc: Exception) -> dict:
+    attempts = int(previous.get("attempts", 0)) + 1 if previous.get("status") == "failed" else 1
+    transient = isinstance(exc, TransientError)
+    record = {**previous, "status": "failed", "error": str(exc), "attempts": attempts,
+              "transient": transient}
+    if transient and attempts < MAX_AUTO_RETRIES:
+        record["next_retry_at"] = time.time() + retry_delay(attempts)
+    else:
+        record.pop("next_retry_at", None)
+    return record
 
 
 @contextmanager
@@ -73,7 +109,7 @@ def worker_lock(*, skip_if_busy: bool = False):
             handle.flush()
         handle.seek(0)
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
@@ -88,7 +124,7 @@ def worker_lock(*, skip_if_busy: bool = False):
             yield True
         finally:
             handle.seek(0)
-            if os.name == "nt":
+            if sys.platform == "win32":
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -131,7 +167,7 @@ def _analyze(item: InboxItem, model: str, job_dir: Path, visual: dict, *,
              use_saved: bool = False, force_whisper: bool = False,
              feedback: str | None = None) -> tuple[dict, dict]:
     attempt = _attempt_dir(job_dir, "edited" if use_saved else model)
-    with tempfile.TemporaryDirectory(prefix="reel-skill-") as temp:
+    with tempfile.TemporaryDirectory(prefix="reel-skill-", ignore_cleanup_errors=True) as temp:
         workdir = Path(temp)
         if use_saved:
             transcript = _saved_transcript(job_dir)
@@ -150,7 +186,7 @@ def _analyze(item: InboxItem, model: str, job_dir: Path, visual: dict, *,
                               visual=visual, revision_feedback=feedback)
         finally:
             for name in ("source-map.json", "source-map-revision.json", "generation.json", "fidelity.json",
-                         "revision.json", "fidelity-revision.json"):
+                         "revision.json", "fidelity-revision.json", "metrics.jsonl"):
                 artifact = workdir / name
                 if artifact.is_file():
                     _write_text(attempt / name, artifact.read_text(encoding="utf-8"))
@@ -233,7 +269,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         record["status"] = "demo_processing"
         state[item.item_id] = record
         _write_json(STATE_PATH, state)
-        if draft_path.is_file():
+        if draft_path is not None and draft_path.is_file():
             try:
                 create_demo(draft_path, job_dir, result)
             except (OSError, ValueError, WorkflowError) as exc:
@@ -244,6 +280,12 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         print(f"{record['status']}: {job_dir / 'analysis.md'}", flush=True)
 
 
+def _skip_failed(record: dict, options: ProcessOptions) -> bool:
+    if record.get("status") != "failed" or options.retry_failed or options.target_id:
+        return False
+    return not is_auto_retry_due(record)
+
+
 def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> tuple[int, int]:
     options = options or ProcessOptions()
     if (options.use_saved_transcript or options.refresh_draft) and not options.target_id:
@@ -251,6 +293,8 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
     if options.feedback and (not options.refresh_draft or not 10 <= len(options.feedback.strip()) <= 2000):
         raise WorkflowError("La corrección requiere --refresh-draft y un comentario de 10 a 2000 caracteres")
     config = load_config(config_path)
+    if hasattr(config, "model_cache"):
+        configure_models(config)
     count = failures = 0
     found_target = False
     with worker_lock(skip_if_busy=not options.target_id) as acquired:
@@ -262,7 +306,7 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
             key = path.name
             previous = state.get(key, {}).copy()
             try:
-                if previous.get("status") == "failed" and not options.retry_failed and not options.target_id:
+                if _skip_failed(previous, options):
                     continue
                 item = read_inbox_item(path)
                 if item is None:
@@ -279,7 +323,7 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
                     raise WorkflowError("Solo se puede actualizar un borrador existente")
                 if previous.get("status") in {"draft", "demo_processing", "not_skillable", "needs_review"} and not options.target_id:
                     continue
-                if previous.get("status") == "failed" and not options.retry_failed and not options.target_id:
+                if _skip_failed(previous, options):
                     continue
                 print(f"Procesando {path.name}", flush=True)
                 _process_item(item, config, state, options)
@@ -292,7 +336,7 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
                 if options.target_id and previous.get("status") in {"needs_review", "not_skillable", "draft"}:
                     state[key] = {**previous, "retry_error": str(exc)}
                 else:
-                    state[key] = {**state.get(key, {}), "status": "failed", "error": str(exc)}
+                    state[key] = _failure_record(state.get(key, {}), exc)
                 print(f"Error en {path.name}: {exc}", file=sys.stderr, flush=True)
             finally:
                 _write_json(STATE_PATH, state)

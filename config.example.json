@@ -3,5 +3,11 @@
   "whisper_model": "base",
   "review_whisper_model": null,
   "visual_max_frames": 48,
-  "poll_seconds": 60
+  "poll_seconds": 60,
+  "harness": "codex",
+  "harness_model": null,
+  "model_cache": true,
+  "harness_command": [],
+  "skill_dirs": [],
+  "invocation_hint": null
 }

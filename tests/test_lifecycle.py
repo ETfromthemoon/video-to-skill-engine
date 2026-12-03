@@ -34,7 +34,6 @@ class PrivateLifecycleTests(unittest.TestCase):
 
         with patch.object(lifecycle, "_job", return_value=(self.job, self.draft)), \
              patch.object(lifecycle, "_judge", return_value={"verdict": "pass", "gaps": []}), \
-             patch.object(lifecycle, "_codex_env", return_value={}), \
              patch.object(lifecycle, "run", side_effect=fake_run):
             report_path = lifecycle.evaluate(self.config, "ABC123", "A" * 30, "B" * 30)
         report = json.loads(report_path.read_text(encoding="utf-8"))

@@ -2,197 +2,314 @@
 
 from __future__ import annotations
 
-import secrets
-import threading
 import json
 import re
-from pathlib import Path
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from collections.abc import Callable
 from urllib.parse import parse_qs
 
-from .core import WorkflowError, load_config
+from . import harness
+from .core import WorkflowError, configure_models, load_config
 from .demo import create_demo, read_demo, skill_revision
-from .lifecycle import activate, evaluate, rename_installed
+from .fsutil import atomic_write_json
 from .library import draft_dir
+from .lifecycle import activate, evaluate, rename_installed
 from .vault import render_vault
-from .worker import JOBS_DIR, STATE_DIR, STATE_PATH, ProcessOptions, _write_json, load_state, process_inbox, worker_lock
+from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, save_state, worker_lock
+import contextlib
+
+DEFAULT_PORT = 8766
+MAX_FORM_BYTES = 10_000
+MAX_IMAGE_BYTES = 2_000_000
+MAX_PREVIEW_CHARS = 60_000
+MAX_ACTIVITY_ENTRIES = 200
+ITEM_ID = re.compile(r"[A-Za-z0-9_-]+")
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+ACTIONS = {"evaluate": "Evaluando…", "activate": "Activando…",
+           "correct": "Corrigiendo borrador y preparando nueva muestra…",
+           "demo": "Preparando demostración…", "rename": "Cambiando nombre de la skill instalada…"}
+SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+                    "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN"}
 
 
-def serve(config_path, port: int = 8766) -> None:
-    token = secrets.token_urlsafe(32)
-    activity: dict[str, str] = {}
-    busy: set[str] = set()
-    lock = threading.Lock()
-    config = load_config(config_path)
+def allowed_hosts(port: int) -> set[str]:
+    """Host headers accepted on every request; anything else is a DNS-rebinding attempt."""
+    return {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+
+class ActivityLog:
+    """Bounded, persisted progress messages shown on each vault card.
+
+    Survives restarts (stored next to the job state) and never grows beyond
+    ``MAX_ACTIVITY_ENTRIES``; messages from a run interrupted by a restart are
+    marked as interrupted instead of staying "in progress" forever.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        self.busy: set[str] = set()
+        self.messages: dict[str, dict] = self._load()
+
+    def _load(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {key: ({**value, "text": "Interrumpido al reiniciar la bóveda; vuelve a intentarlo."}
+                      if value.get("running") else value)
+                for key, value in data.items() if isinstance(value, dict)}
+
+    def _save(self) -> None:
+        newest = sorted(self.messages.items(), key=lambda kv: kv[1].get("at", 0))[-MAX_ACTIVITY_ENTRIES:]
+        self.messages = dict(newest)
+        with contextlib.suppress(OSError):
+            atomic_write_json(self.path, self.messages)
+
+    def start(self, item_id: str, text: str) -> bool:
+        with self.lock:
+            if item_id in self.busy:
+                return False
+            self.busy.add(item_id)
+            self.messages[item_id] = {"text": text, "at": time.time(), "running": True}
+            self._save()
+            return True
+
+    def finish(self, item_id: str, text: str) -> None:
+        with self.lock:
+            self.messages[item_id] = {"text": text, "at": time.time(), "running": False}
+            self.busy.discard(item_id)
+            self._save()
+
+    def texts(self) -> dict[str, str]:
+        with self.lock:
+            return {key: value.get("text", "") for key, value in self.messages.items()}
+
+
+@dataclass
+class VaultApp:
+    config_path: Path
+    port: int = DEFAULT_PORT
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    activity: ActivityLog = field(default_factory=lambda: ActivityLog(STATE_DIR / "vault-activity.json"))
+
+    def __post_init__(self) -> None:
+        self.config = load_config(self.config_path)
+        configure_models(self.config)
+
+    # ---- actions (run in a background thread) -------------------------------------------
+    def run_action(self, action: str, item_id: str, form: Callable[[str], str | None]) -> str:
+        if action == "correct":
+            # process_inbox takes the worker lock itself.
+            _, failures = process_inbox(self.config_path, ProcessOptions(
+                target_id=item_id, refresh_draft=True, feedback=form("feedback")))
+            if failures:
+                record = load_state().get(item_id, {})
+                raise WorkflowError(record.get("retry_error") or record.get("error") or "No se pudo corregir")
+            return "Borrador corregido. Revisa la nueva demostración."
+        # Every other action touches the draft, library or state: serialize with the worker.
+        with worker_lock():
+            if action == "evaluate":
+                path = evaluate(self.config, item_id, form("scenario") or "", form("expected") or "")
+                return f"Prueba terminada: {path}. Revisa los archivos y el resultado."
+            if action == "activate":
+                paths = activate(self.config, item_id, accept_gaps=form("accept_gaps") == "1",
+                                 name=form("skill_name"))
+                return "Skill aprobada e instalada localmente: " + ", ".join(map(str, paths))
+            if action == "rename":
+                paths = rename_installed(self.config, item_id, form("skill_name") or "")
+                return (f"Skill renombrada. Invócala como ${form('skill_name')}. Instalada en "
+                        + ", ".join(map(str, paths)))
+            return self._demo(item_id)
+
+    def _demo(self, item_id: str) -> str:
+        draft = draft_dir(self.config, item_id) / "SKILL.md"
+        job = JOBS_DIR / item_id
+        result = json.loads((job / "result.json").read_text(encoding="utf-8"))
+        if not isinstance(result, dict):
+            raise WorkflowError("Resultado local inválido")
+        path = create_demo(draft, job, result)
+        state = load_state()
+        if state.get(item_id, {}).get("status") == "demo_processing":
+            record = {key: value for key, value in state[item_id].items() if key != "demo_error"}
+            save_state({**state, item_id: {**record, "status": "draft"}})
+        return f"Demostración preparada: {path}"
+
+
+def validate_form(data: dict[str, list[str]], token: str) -> tuple[str, str, Callable[[str], str | None]]:
+    """Return (action, item_id, accessor) or raise ValueError with an HTTP status code."""
+
+    def one(key: str) -> str | None:
+        values = data.get(key, [])
+        return values[0] if len(values) == 1 else None
+
+    item_id, action = one("item_id"), one("action")
+    if (not secrets.compare_digest(one("token") or "", token) or not item_id
+            or not ITEM_ID.fullmatch(item_id) or action not in ACTIONS):
+        raise ValueError(403)
+    if action == "correct" and not 10 <= len((one("feedback") or "").strip()) <= 2000:
+        raise ValueError(400)
+    if action in {"activate", "rename"}:
+        name = one("skill_name") or ""
+        if len(name) > 48 or not SKILL_NAME.fullmatch(name):
+            raise ValueError(400)
+    return action, item_id, one
+
+
+def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
+    hosts = allowed_hosts(app.port)
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path.startswith("/motion/"):
-                match = re.fullmatch(r"/motion/([A-Za-z0-9_-]+)/([0-2])", self.path)
-                if not match:
-                    self.send_error(404)
-                    return
-                item_id, index = match.group(1), int(match.group(2))
-                try:
-                    draft = draft_dir(config, item_id) / "SKILL.md"
-                    demo = read_demo(JOBS_DIR / item_id, skill_revision(draft))
-                    names = demo.get("motion_screenshots", []) if demo else []
-                    name = names[index]
-                    if not re.fullmatch(r"motion-[a-f0-9]{16}-[0-2]\.png", name):
-                        raise ValueError("Captura inválida")
-                    shot = (JOBS_DIR / item_id / name).resolve()
-                    if not shot.is_relative_to(JOBS_DIR.resolve()) or shot.stat().st_size > 2_000_000:
-                        raise ValueError("Captura no disponible")
-                    body = shot.read_bytes()
-                except (OSError, ValueError, IndexError, TypeError, WorkflowError):
-                    self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if self.path.startswith("/demo/"):
-                item_id = self.path.removeprefix("/demo/")
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
-                    self.send_error(404)
-                    return
-                try:
-                    draft = draft_dir(config, item_id) / "SKILL.md"
-                    demo = read_demo(JOBS_DIR / item_id, skill_revision(draft))
-                    html = demo.get("preview_html") if demo else None
-                    if not isinstance(html, str) or not html or len(html) > 60_000:
-                        raise ValueError("Vista no disponible")
-                except (OSError, ValueError, WorkflowError):
-                    self.send_error(404)
-                    return
-                body = html.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if self.path.startswith("/frame/"):
-                item_id = self.path.removeprefix("/frame/")
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
-                    self.send_error(404)
-                    return
-                try:
-                    visual = json.loads((JOBS_DIR / item_id / "visual.json").read_text(encoding="utf-8"))
-                    frame = Path(visual["frames"][0]["image"]).resolve()
-                    if (not frame.is_relative_to(JOBS_DIR.resolve()) or frame.suffix.lower() not in {".jpg", ".jpeg", ".png"}
-                            or not frame.is_file() or frame.stat().st_size > 2_000_000):
-                        raise ValueError("Frame no permitido")
-                    body = frame.read_bytes()
-                except (OSError, ValueError, KeyError, IndexError, TypeError):
-                    self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png" if frame.suffix.lower() == ".png" else "image/jpeg")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if self.path != "/":
-                self.send_error(404)
-                return
-            page = render_vault(load_state(), JOBS_DIR, STATE_DIR, token=token, activity=activity)
-            body = page.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'; frame-src 'self'; style-src 'unsafe-inline'; form-action 'self'")
-            self.send_header("Cache-Control", "no-store")
+        def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib signature
+            return  # keep private item IDs out of the console
+
+        def _send(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            for key, value in {**SECURITY_HEADERS, **(extra or {})}.items():
+                self.send_header(key, value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
-        def do_POST(self):
-            host = f"127.0.0.1:{port}"
-            if (self.path != "/action" or self.headers.get("Host") != host
-                    or self.headers.get("Origin") != f"http://{host}"):
+        def _host_ok(self) -> bool:
+            return self.headers.get("Host") in hosts
+
+        def _reject(self, status: int) -> None:
+            """Drain a small unread body before an error so the client sees the response.
+
+            Closing a socket with unread data makes Windows reset the connection,
+            and the client then gets ConnectionAborted instead of the status code.
+            """
+            try:
+                pending = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                pending = 0
+            if 0 < pending <= MAX_FORM_BYTES:
+                self.rfile.read(pending)
+            self.close_connection = True
+            self.send_error(status)
+
+        # ---- GET routes ---------------------------------------------------------------------
+        def do_GET(self) -> None:
+            if not self._host_ok():
                 self.send_error(403)
+                return
+            for pattern, route in ROUTES:
+                match = pattern.fullmatch(self.path)
+                if match:
+                    try:
+                        route(self, *match.groups())
+                    except (OSError, ValueError, KeyError, IndexError, TypeError, WorkflowError):
+                        self.send_error(404)
+                    return
+            self.send_error(404)
+
+        def page(self) -> None:
+            profile = harness.get_profile(app.config.harness)
+            html = render_vault(load_state(), JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts(),
+                                invocation=app.config.invocation_hint or profile.invocation,
+                                harness_label=profile.label)
+            self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {
+                "Content-Security-Policy": "default-src 'none'; img-src 'self'; frame-src 'self'; "
+                                           "style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+
+        def motion(self, item_id: str, index: str) -> None:
+            demo = read_demo(JOBS_DIR / item_id, skill_revision(draft_dir(app.config, item_id) / "SKILL.md"))
+            name = (demo or {}).get("motion_screenshots", [])[int(index)]
+            if not re.fullmatch(r"motion-[a-f0-9]{16}-[0-2]\.png", name):
+                raise ValueError("Captura inválida")
+            self._image(JOBS_DIR / item_id / name)
+
+        def demo(self, item_id: str) -> None:
+            demo = read_demo(JOBS_DIR / item_id, skill_revision(draft_dir(app.config, item_id) / "SKILL.md"))
+            html = demo.get("preview_html") if demo else None
+            if not isinstance(html, str) or not html or len(html) > MAX_PREVIEW_CHARS:
+                raise ValueError("Vista no disponible")
+            self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {
+                "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+                                           "img-src data:; font-src data:"})
+
+        def frame(self, item_id: str) -> None:
+            visual = json.loads((JOBS_DIR / item_id / "visual.json").read_text(encoding="utf-8"))
+            self._image(Path(visual["frames"][0]["image"]))
+
+        def _image(self, path: Path) -> None:
+            image = path.resolve()
+            suffix = image.suffix.lower()
+            if (not image.is_relative_to(JOBS_DIR.resolve()) or suffix not in {".jpg", ".jpeg", ".png"}
+                    or not image.is_file() or image.stat().st_size > MAX_IMAGE_BYTES):
+                raise ValueError("Imagen no permitida")
+            self._send(200, image.read_bytes(), "image/png" if suffix == ".png" else "image/jpeg")
+
+        # ---- POST /action -------------------------------------------------------------------
+        def do_POST(self) -> None:
+            if (self.path != "/action" or not self._host_ok()
+                    or self.headers.get("Origin") != f"http://{self.headers.get('Host')}"):
+                self._reject(403)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 self.send_error(400)
                 return
-            if length <= 0 or length > 10_000:
+            if length <= 0 or length > MAX_FORM_BYTES:
+                self.close_connection = True
                 self.send_error(413)
                 return
-            data = parse_qs(self.rfile.read(length).decode("utf-8"), strict_parsing=True)
-            one = lambda key: data[key][0] if len(data.get(key, [])) == 1 else None
-            item_id, action = one("item_id"), one("action")
-            if one("token") != token or not item_id or action not in {"evaluate", "activate", "correct", "demo", "rename"}:
-                self.send_error(403)
-                return
-            if action == "correct" and not 10 <= len((one("feedback") or "").strip()) <= 2000:
+            try:
+                data = parse_qs(self.rfile.read(length).decode("utf-8"), strict_parsing=True)
+                action, item_id, form = validate_form(data, app.token)
+            except UnicodeDecodeError:
                 self.send_error(400)
                 return
-            if action in {"activate", "rename"} and (len(one("skill_name") or "") > 48 or not re.fullmatch(
-                    r"[a-z0-9]+(?:-[a-z0-9]+)*", one("skill_name") or "")):
-                self.send_error(400)
+            except ValueError as exc:
+                self.send_error(exc.args[0] if exc.args and isinstance(exc.args[0], int) else 400)
                 return
-            with lock:
-                if item_id in busy:
-                    self.send_error(409)
-                    return
-                busy.add(item_id)
-                activity[item_id] = {"evaluate": "Evaluando…", "activate": "Activando…",
-                                     "correct": "Corrigiendo borrador y preparando nueva muestra…",
-                                     "demo": "Preparando demostración…",
-                                     "rename": "Cambiando nombre de la skill instalada…"}[action]
+            if not app.activity.start(item_id, ACTIONS[action]):
+                self.send_error(409)  # body already consumed
+                return
 
-            def work():
+            def work() -> None:
+                message = "Error inesperado; revisa la consola de la bóveda."
                 try:
-                    if action == "evaluate":
-                        path = evaluate(config, item_id, one("scenario") or "", one("expected") or "")
-                        message = f"Prueba terminada: {path}. Revisa los archivos y el resultado."
-                    elif action == "activate":
-                        paths = activate(config, item_id, accept_gaps=True, name=one("skill_name"))
-                        message = "Skill aprobada e instalada localmente: " + ", ".join(map(str, paths))
-                    elif action == "rename":
-                        paths = rename_installed(config, item_id, one("skill_name"))
-                        message = f"Skill renombrada. Invócala como ${one('skill_name')}. Instalada en " + ", ".join(map(str, paths))
-                    elif action == "demo":
-                        with worker_lock():
-                            draft = draft_dir(config, item_id) / "SKILL.md"
-                            job = JOBS_DIR / item_id
-                            result = json.loads((job / "result.json").read_text(encoding="utf-8"))
-                            path = create_demo(draft, job, result)
-                            state = load_state()
-                            if state.get(item_id, {}).get("status") == "demo_processing":
-                                state[item_id]["status"] = "draft"
-                                state[item_id].pop("demo_error", None)
-                                _write_json(STATE_PATH, state)
-                        message = f"Demostración preparada: {path}"
-                    else:
-                        _, failures = process_inbox(config_path, ProcessOptions(
-                            target_id=item_id, refresh_draft=True, feedback=one("feedback")))
-                        if failures:
-                            record = load_state().get(item_id, {})
-                            raise WorkflowError(record.get("retry_error") or record.get("error") or "No se pudo corregir")
-                        message = "Borrador corregido. Revisa la nueva demostración."
+                    message = app.run_action(action, item_id, form)
                 except (WorkflowError, OSError, ValueError) as exc:
                     message = f"Error: {exc}"
-                with lock:
-                    activity[item_id] = message
-                    busy.discard(item_id)
+                except Exception as exc:  # noqa: BLE001 - never leave the item stuck as busy
+                    message = f"Error inesperado ({type(exc).__name__}): {exc}"
+                finally:
+                    app.activity.finish(item_id, message)
 
             threading.Thread(target=work, daemon=True).start()
-            self.send_response(303)
-            self.send_header("Location", "/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._send(303, b"", "text/plain", {"Location": "/"})
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"Bóveda interactiva: http://127.0.0.1:{port}/", flush=True)
+    ROUTES: list[tuple[re.Pattern[str], Callable[..., None]]] = [
+        (re.compile(r"/"), Handler.page),
+        (re.compile(r"/motion/([A-Za-z0-9_-]+)/([0-2])"), Handler.motion),
+        (re.compile(r"/demo/([A-Za-z0-9_-]+)"), Handler.demo),
+        (re.compile(r"/frame/([A-Za-z0-9_-]+)"), Handler.frame),
+    ]
+    return Handler
+
+
+def make_server(config_path: Path, port: int = DEFAULT_PORT) -> tuple[ThreadingHTTPServer, VaultApp]:
+    app = VaultApp(config_path, port)
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
+    if port == 0:  # tests: bind an ephemeral port, then accept its real Host header
+        app.port = server.server_address[1]
+        server.RequestHandlerClass = make_handler(app)
+    return server, app
+
+
+def serve(config_path: Path, port: int = DEFAULT_PORT) -> None:
+    server, app = make_server(config_path, port)
+    print(f"Bóveda interactiva: http://127.0.0.1:{app.port}/", flush=True)
     server.serve_forever()

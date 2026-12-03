@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from pathlib import Path
 
 from .core import Config, WorkflowError, skill_markdown, source_markdown
+from .fsutil import atomic_write_json, atomic_write_text
 
 
 ITEM_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -25,17 +25,11 @@ def approved_dir(config: Config) -> Path:
 
 
 def write_json(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_json(path, payload)
 
 
 def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(content, encoding="utf-8")
-    temporary.replace(path)
+    atomic_write_text(path, content)
 
 
 def save_draft(config: Config, item_id: str, source: str, result: dict, *, update: bool = False) -> Path:

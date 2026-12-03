@@ -20,3 +20,11 @@ class CoverageCueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpokenWordsTests(unittest.TestCase):
+    def test_music_only_captions_have_no_speech(self):
+        from reel_skill_factory.visual import MIN_SPOKEN_WORDS, spoken_words
+        self.assertLess(spoken_words("[00:59] [Music] you n\n[01:03] you n [Music]"), MIN_SPOKEN_WORDS)
+        self.assertGreaterEqual(spoken_words("[00:01] Primero haz un lazo y pasa el extremo por dentro"),
+                                MIN_SPOKEN_WORDS)

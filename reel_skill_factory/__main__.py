@@ -8,18 +8,26 @@ import sys
 import time
 from pathlib import Path
 
-from .core import ROOT, WorkflowError, load_config
+from .core import ROOT, Config, WorkflowError, configure_models, load_config
 from .doctor import diagnose
 from .worker import ProcessOptions, print_status, process_inbox
 from .vault import write_vault
 from .vault_server import serve
 from .lifecycle import activate, evaluate, rename_installed, sync_approved
+from .harness import HARNESS_NAMES, detect_harnesses, profiles
 from .setup_config import configure
 from .worker import JOBS_DIR, STATE_DIR, load_state
 
 
+def _load(path: Path) -> Config:
+    """Load the config and apply its model backend/cache choice to this process."""
+    config = load_config(path)
+    configure_models(config)
+    return config
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Videos de Instagram a skills privadas revisables")
+    parser = argparse.ArgumentParser(description="Videos de Instagram, YouTube o TikTok a skills privadas revisables")
     parser.add_argument("--config", type=Path, default=ROOT / "config.local.json")
     sub = parser.add_subparsers(dest="command", required=True)
     doctor = sub.add_parser("doctor", help="comprueba equipo, herramientas e integraciones")
@@ -27,6 +35,9 @@ def main() -> int:
     doctor.add_argument("--url", help="Reel público para probar acceso de yt-dlp")
     configuration = sub.add_parser("configure", help="guarda la carpeta de entrada privada")
     configuration.add_argument("--inbox", required=True, type=Path)
+    configuration.add_argument("--harness", choices=HARNESS_NAMES,
+                               help="agente de código que usarás: codex, claude, opencode o custom")
+    sub.add_parser("harnesses", help="muestra los agentes de código detectados en este equipo")
     once = sub.add_parser("once", help="procesa videos y enlaces nuevos una vez")
     once.add_argument("--retry-failed", action="store_true")
     retry = sub.add_parser("retry", help="reprocesa un video concreto, incluso si necesita revisión")
@@ -62,7 +73,13 @@ def main() -> int:
     if args.command == "doctor":
         return diagnose(args.config, preinstall=args.preinstall, sample_url=args.url)
     if args.command == "configure":
-        print(configure(args.config, args.inbox))
+        print(configure(args.config, args.inbox, harness=args.harness))
+        return 0
+    if args.command == "harnesses":
+        found = detect_harnesses()
+        for name, profile in profiles().items():
+            mark = "detectado" if name in found else ("configurable" if name == "custom" else "no encontrado")
+            print(f"{name:9} {profile.label:22} {mark}")
         return 0
     if args.command == "status":
         print_status(args.item_id)
@@ -74,12 +91,12 @@ def main() -> int:
         print(write_vault(load_state(), JOBS_DIR, STATE_DIR))
         return 0
     if args.command == "evaluate":
-        print(evaluate(load_config(args.config), args.item_id, args.scenario, args.expected))
+        print(evaluate(_load(args.config), args.item_id, args.scenario, args.expected))
         return 0
     if args.command == "demo":
         from .demo import create_demo
         from .library import draft_dir
-        config = load_config(args.config)
+        config = _load(args.config)
         record = load_state().get(args.item_id, {})
         if record.get("status") != "draft":
             raise WorkflowError("Este video no tiene un borrador listo")
@@ -88,17 +105,18 @@ def main() -> int:
         print(create_demo(draft_dir(config, args.item_id) / "SKILL.md", job, result))
         return 0
     if args.command == "activate":
-        for path in activate(load_config(args.config), args.item_id, targets=args.target,
+        for path in activate(_load(args.config), args.item_id, targets=args.target,
                              accept_gaps=args.accept_gaps, name=args.name):
             print(path)
         return 0
     if args.command == "rename":
-        for path in rename_installed(load_config(args.config), args.item_id, args.name):
+        for path in rename_installed(_load(args.config), args.item_id, args.name):
             print(path)
         return 0
     if args.command == "sync-skills":
-        library = load_config(args.config).library_dir if args.config.is_file() else None
-        installed = sync_approved(library_dir=library, targets=args.target)
+        sync_config = load_config(args.config) if args.config.is_file() else None
+        installed = sync_approved(library_dir=sync_config.library_dir if sync_config else None,
+                                  targets=args.target, config=sync_config)
         print(f"{len(installed)} instalaciones verificadas" if installed else "No hay skills aprobadas todavía")
         return 0
     if args.command == "retry":
@@ -114,7 +132,7 @@ def main() -> int:
     if args.command == "once":
         _, failures = process_inbox(args.config, ProcessOptions(retry_failed=args.retry_failed))
         return 1 if failures else 0
-    config = load_config(args.config)
+    config = _load(args.config)
     print(f"Vigilando {config.inbox_dir} cada {config.poll_seconds} s. Ctrl+C para detener.")
     while True:
         process_inbox(args.config)
@@ -125,7 +143,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        raise SystemExit(0)
+        raise SystemExit(0) from None
     except (WorkflowError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

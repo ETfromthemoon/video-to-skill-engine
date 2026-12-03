@@ -21,12 +21,12 @@ class InboxTests(unittest.TestCase):
         self.inbox = self.root / "inbox"
         self.inbox.mkdir()
         self.state_dir = self.root / ".local-state"
-        self.state = self.state_dir / "results.json"
+        self.state = self.state_dir / "results.sqlite3"
         self.jobs = self.state_dir / "jobs"
         self.config = SimpleNamespace(inbox_dir=self.inbox, whisper_model="base",
                                       review_whisper_model=None, library_dir=self.root / "private-library")
         for name, value in (("STATE_DIR", self.state_dir), ("STATE_PATH", self.state),
-                            ("JOBS_DIR", self.jobs)):
+                            ("JOBS_DIR", self.jobs), ("LEGACY_STATE_PATH", self.state_dir / "results.json")):
             patcher = patch.object(worker, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -78,7 +78,7 @@ class InboxTests(unittest.TestCase):
         self.assertIn(digest, source)
         self.assertNotIn(str(video), source)
         item_id = f"video-{digest[:16]}"
-        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        saved = worker.load_state()
         self.assertEqual(saved[item_id]["status"], "draft")
         self.assertEqual(saved[item_id]['original_filename'], 'mi-video.mp4')
         self.assertTrue(saved[item_id]['filename'].startswith('Revisar formularios - '))
@@ -111,7 +111,7 @@ class InboxTests(unittest.TestCase):
              patch.object(worker, "save_draft", return_value=draft), \
              patch.object(worker, "create_demo", side_effect=WorkflowError("modelo indisponible")):
             self.assertEqual(worker.process_inbox(self.root / "config.json"), (1, 0))
-        saved = json.loads(self.state.read_text(encoding="utf-8"))["ABC123"]
+        saved = worker.load_state()["ABC123"]
         self.assertEqual(saved["status"], "draft")
         self.assertIn("modelo indisponible", saved["demo_error"])
 
@@ -131,7 +131,7 @@ class InboxTests(unittest.TestCase):
     def test_scheduled_pass_does_not_regenerate_draft_while_demo_runs(self):
         self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")
         self.state_dir.mkdir()
-        self.state.write_text(json.dumps({"ABC123": {"status": "demo_processing"}}), encoding="utf-8")
+        worker.save_state({"ABC123": {"status": "demo_processing"}})
         with patch.object(worker, "transcribe") as transcribe:
             self.assertEqual(worker.process_inbox(self.root / "config.json"), (0, 0))
         transcribe.assert_not_called()
@@ -174,7 +174,7 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(worker.process_inbox(self.root / "config.json"), (1, 0))
         self.assertEqual([call.args[1] for call in transcribe.call_args_list], ["base", "small"])
         self.assertEqual(save.call_count, 1)
-        saved = json.loads(self.state.read_text(encoding="utf-8"))["ABC123"]
+        saved = worker.load_state()["ABC123"]
         self.assertEqual((saved["status"], saved["model"]), ("draft", "small"))
         self.assertIn("Define el problema", (self.jobs / "ABC123" / "transcript.txt").read_text())
         self.assertEqual(len(list((self.jobs / "ABC123" / "attempts").iterdir())), 2)
@@ -188,7 +188,7 @@ class InboxTests(unittest.TestCase):
              patch.object(worker, "save_draft") as save:
             self.assertEqual(worker.process_inbox(self.root / "config.json"), (1, 0))
         save.assert_not_called()
-        saved = json.loads(self.state.read_text(encoding="utf-8"))["ABC123"]
+        saved = worker.load_state()["ABC123"]
         self.assertEqual((saved["status"], saved["model"]), ("needs_review", "base"))
 
     def test_retry_can_use_corrected_saved_transcript_without_downloading_again(self):
@@ -203,17 +203,16 @@ class InboxTests(unittest.TestCase):
             options = ProcessOptions(target_id="ABC123", use_saved_transcript=True)
             self.assertEqual(worker.process_inbox(self.root / "config.json", options), (1, 0))
         self.assertEqual(transcribe.call_count, 1)
-        saved = json.loads(self.state.read_text(encoding="utf-8"))["ABC123"]
+        saved = worker.load_state()["ABC123"]
         self.assertEqual((saved["status"], saved["model"]), ("draft", "edited"))
 
     def test_failed_retry_keeps_previous_review_result(self):
         self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")
         self.state_dir.mkdir()
-        self.state.write_text(json.dumps({"ABC123": {"status": "needs_review", "analysis": "Anterior"}}),
-                              encoding="utf-8")
+        worker.save_state({"ABC123": {"status": "needs_review", "analysis": "Anterior"}})
         options = ProcessOptions(target_id="ABC123", use_saved_transcript=True)
         self.assertEqual(worker.process_inbox(self.root / "config.json", options), (0, 1))
-        saved = json.loads(self.state.read_text(encoding="utf-8"))["ABC123"]
+        saved = worker.load_state()["ABC123"]
         self.assertEqual(saved["status"], "needs_review")
         self.assertIn("No hay una transcripción guardada", saved["retry_error"])
 
@@ -227,8 +226,7 @@ class InboxTests(unittest.TestCase):
         worker._save_transcript(self.jobs / "ABC123", self.transcript(), "base")
         self.config.library_dir.joinpath("drafts", "ABC123").mkdir(parents=True)
         self.config.library_dir.joinpath("drafts", "ABC123", "SKILL.md").write_text("old", encoding="utf-8")
-        self.state.write_text(json.dumps({"ABC123": {"status": "draft", "draft_path": "old"}}),
-                              encoding="utf-8")
+        worker.save_state({"ABC123": {"status": "draft", "draft_path": "old"}})
         new = self.result("skillable") | {"title": "Versión nueva"}
         with patch.object(worker, "transcribe") as transcribe, \
              patch.object(worker, "generate", return_value=new) as generate, \
@@ -254,13 +252,13 @@ class InboxTests(unittest.TestCase):
         draft = self.config.library_dir / "drafts" / "ABC123" / "SKILL.md"
         draft.parent.mkdir(parents=True)
         draft.write_text("old", encoding="utf-8")
-        self.state.write_text(json.dumps({"ABC123": {"status": "draft", "draft_path": str(draft)}}), encoding="utf-8")
+        worker.save_state({"ABC123": {"status": "draft", "draft_path": str(draft)}})
         with patch.object(worker, "generate", return_value=self.result("needs_review", "missing_context")), \
              patch.object(worker, "save_draft") as save:
             self.assertEqual(worker.process_inbox(self.root / "config.json",
                              ProcessOptions(target_id="ABC123", refresh_draft=True)), (1, 0))
         save.assert_not_called()
-        saved = json.loads(self.state.read_text(encoding="utf-8"))["ABC123"]
+        saved = worker.load_state()["ABC123"]
         self.assertEqual((saved["status"], saved["draft_path"]), ("needs_review", str(draft)))
         self.assertEqual(draft.read_text(encoding="utf-8"), "old")
 
@@ -268,17 +266,16 @@ class InboxTests(unittest.TestCase):
         self.make_old("invalid.txt", b"no reel here")
         self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")
         self.state_dir.mkdir()
-        self.state.write_text(json.dumps({"ABC123": {"status": "needs_review"}}), encoding="utf-8")
+        worker.save_state({"ABC123": {"status": "needs_review"}})
         with patch.object(worker, "transcribe", return_value=self.transcript()), \
              patch.object(worker, "generate", return_value=self.result("needs_review", "other")):
             self.assertEqual(worker.process_inbox(
                 self.root / "config.json", ProcessOptions(target_id="ABC123")), (1, 0))
-        self.assertNotIn("invalid.txt", json.loads(self.state.read_text(encoding="utf-8")))
+        self.assertNotIn("invalid.txt", worker.load_state())
 
     def test_worker_lock_rejects_second_process(self):
-        with worker.worker_lock(), self.assertRaises(WorkflowError):
-            with worker.worker_lock():
-                pass
+        with worker.worker_lock(), self.assertRaises(WorkflowError), worker.worker_lock():
+            pass
 
     def test_scheduled_pass_skips_when_manual_retry_holds_lock(self):
         self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")
