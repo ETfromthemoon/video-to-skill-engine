@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -49,6 +50,8 @@ def main() -> int:
     retry.add_argument("--feedback", help="indica qué corregir al regenerar el borrador")
     status = sub.add_parser("status", help="muestra resultados y rutas de revisión")
     status.add_argument("item_id", nargs="?")
+    catalog = sub.add_parser("export-catalog", help="exporta metadatos privados de la bóveda, solo lectura")
+    catalog.add_argument("--json", action="store_true", help="JSON estructurado (formato predeterminado)")
     vault = sub.add_parser("vault", help="actualiza o abre la bóveda local")
     vault.add_argument("--serve", action="store_true", help="bóveda interactiva en 127.0.0.1:8766")
     evaluation = sub.add_parser("evaluate", help="prueba un borrador en un directorio temporal")
@@ -69,6 +72,10 @@ def main() -> int:
     synchronize.add_argument("--target", type=Path, action="append", help="carpeta de skills del agente")
     sub.add_parser("watch", help="vigila la carpeta mientras este proceso esté abierto")
     args = parser.parse_args()
+    if args.command == "export-catalog":
+        from .catalog_export import export_catalog
+        print(json.dumps(export_catalog(ROOT, args.config), ensure_ascii=True, sort_keys=True))
+        return 0
     if args.command == "doctor":
         return diagnose(args.config, preinstall=args.preinstall, sample_url=args.url)
     if args.command == "configure":

@@ -1,4 +1,5 @@
 ﻿param(
+    [switch]$PrepareOnly,
     [switch]$SkipModelDownload,
     [switch]$SkipDriveDesktop,
     [string]$InboxDir,
@@ -125,6 +126,7 @@ $diskCheck = @($python.Prefix) + @('-c', 'import shutil,sys; sys.exit(0 if shuti
 if ($LASTEXITCODE -ne 0) { throw 'Se necesitan al menos 3 GB libres para instalar Whisper y su modelo.' }
 
 # ---- coding agent (harness): -Harness, existing config, first CLI found, then ask ----
+if (-not $PrepareOnly) {
 $configPath = Join-Path $PSScriptRoot 'config.local.json'
 if (-not $Harness -and (Test-Path -LiteralPath $configPath)) {
     $existing = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
@@ -168,6 +170,8 @@ if (-not $SkipDriveDesktop) {
     }
 }
 
+}
+
 $venvPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $venvPython)) {
     $venvArgs = @($python.Prefix) + @('-m', 'venv', '.venv')
@@ -184,6 +188,13 @@ $runtimeArgs = @('scripts/prepare_runtime.py')
 if ($SkipModelDownload) { $runtimeArgs += '--skip-model' }
 & $venvPython @runtimeArgs
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar FFmpeg o Whisper.' }
+& $venvPython scripts/smoke_runtime.py
+if ($LASTEXITCODE -ne 0) { throw 'Las dependencias se instalaron, pero falló la prueba de video/OCR.' }
+if ($PrepareOnly) {
+    Write-Host 'Dependencias preparadas y comprobadas. No se configuraron cuentas, carpeta ni inicio automático.'
+    Write-Host 'Para completar la instalación, ejecuta setup.ps1 sin -PrepareOnly y sigue EMPIEZA-AQUI.md.'
+    exit 0
+}
 
 if (-not $InboxDir) {
     $existingConfig = Join-Path $PSScriptRoot 'config.local.json'
@@ -215,4 +226,9 @@ if (-not $NoAutostart) {
     & (Join-Path $PSScriptRoot 'scripts\install-windows-task.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo instalar el inicio automático.' }
 }
-Write-Host 'Instalación terminada. Sube un video a la carpeta elegida y abre la Bóveda de Skills desde el escritorio.'
+if ($NoAutostart) {
+    Write-Host 'Dependencias y configuración listas; el inicio automático se omitió.'
+    Write-Host 'Inicia .venv\Scripts\python.exe -m reel_skill_factory watch y .venv\Scripts\python.exe -m reel_skill_factory vault --serve, o repite el instalador sin -NoAutostart.'
+} else {
+    Write-Host 'Instalación terminada. Sube un video a la carpeta elegida y abre la Bóveda de Skills desde el escritorio.'
+}

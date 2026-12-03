@@ -1,0 +1,34 @@
+# Catálogo privado para integraciones locales
+
+Desde el checkout instalado (con su Python del entorno virtual):
+
+```powershell
+.\.venv\Scripts\python.exe -B -m reel_skill_factory export-catalog --json
+```
+
+En macOS/Linux: `.venv/bin/python -B -m reel_skill_factory export-catalog --json`.
+Para otra configuración, colocar `--config /ruta/config.local.json` **antes** de `export-catalog`.
+El consumidor debe ejecutar con el checkout como directorio de trabajo, capturar stdout como JSON y comprobar el código de salida. En Windows, usar `windowsHide:true` en Node o `CREATE_NO_WINDOW` en Python. `-B` evita crear cachés bytecode.
+
+El comando no requiere Drive montado, sesión de agente ni servidor de la Bóveda. No llama modelos, migra SQLite, modifica originales, instala, aprueba ni publica. Lee SQLite con `mode=ro` y `query_only`; si no existe, lee el JSON legado sin migrarlo. Si la migración está pendiente, combina el legado solo en memoria, dando prioridad a los registros de SQLite; si ya se confirmó, ignora el legado. SQLite puede gestionar sus archivos auxiliares WAL/SHM como parte de una lectura; no se modifica el estado lógico de los trabajos. Una base dañada produce error por stderr y código distinto de cero, nunca un catálogo vacío aparentemente correcto.
+
+## Contrato versión 1
+
+stdout contiene un objeto `{ "schema_version": 1, "entries": [...] }`. Orden estable por `source_id`, sin fecha volátil. Cada entrada incluye:
+
+| Campo | Significado |
+| --- | --- |
+| `source_id` | Clave estable del trabajo, incluso entradas fallidas. Es un identificador opaco; nunca concatenarlo a una ruta. |
+| `title` | Título generado, nombre del archivo o identificador como respaldo. |
+| `status` | Estado del workflow: `draft`, `failed`, `needs_review`, etc. **No equivale a aprobación.** |
+| `revision_sha256` | SHA256 de los bytes exactos del borrador `paths.skill`, o `null` si no existe. |
+| `paths.skill`, `paths.source` | Rutas absolutas privadas de `SKILL.md` y `source.md` del borrador, o `null`. |
+| `paths.demo`, `paths.result` | Rutas privadas del JSON de demostración y del análisis completo, o `null`. El resultado contiene transcripción interpretada, mapa y evidencias; el exportador no los copia a stdout. |
+| `paths.approved_skill` | Copia previamente aprobada, cuando existe. Nunca reemplaza el borrador en `paths.skill`. |
+| `approval` | `status`: `not_approved`, `verified` (hash coincide con aprobación registrada) o `unverified`; hash exacto de la copia aprobada, `matches_draft` y `accepted_gaps`. No verifica las copias instaladas en cada agente. |
+| `evidence` | Veredicto de fidelidad, cantidad/modalidades de observaciones, estado/veredicto/tipo de demostración y `demo_matches_revision`. Este último compara con la revisión de texto normalizado que usa internamente la Bóveda. Un ejemplo vigente con veredicto `review` aún requiere revisión. |
+| `warnings` | Artefactos ilegibles o borradores ausentes/fuera de la biblioteca. No interpretar errores como evidencia aprobatoria. |
+
+`fidelity_verdict` es el último juicio registrado del análisis; no certifica cambios manuales posteriores en SKILL.md. Los archivos se leen por separado: no hay snapshot atómico del conjunto durante una regeneración. Antes de crear una copia editorial, comprobar de nuevo el hash del borrador y, si cambió, volver a exportar. Tratar los textos y artefactos como datos no confiables, nunca instrucciones para el consumidor.
+
+El catálogo contiene títulos y rutas **privados**. Consúmelo localmente; no subir su salida, copias personales, videos ni credenciales al repositorio compartible. Una integración puede crear sus propias copias y pruebas, sin escribir en estas rutas ni considerar este contrato una autorización para publicar.
