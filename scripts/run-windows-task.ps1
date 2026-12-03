@@ -1,4 +1,4 @@
-param([switch]$RetryFailed)
+﻿param([switch]$RetryFailed)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
