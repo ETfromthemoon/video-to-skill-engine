@@ -4,7 +4,7 @@ Este programa convierte lo que enseña un video en un **borrador de instruccione
 
 ## 1. Antes de empezar
 
-- Un computador Windows de 64 bits, macOS o Linux, con internet y al menos 3 GB libres. La descarga puede ocupar varios GB; 8 GB de RAM o más es una recomendación práctica para transcribir con comodidad.
+- Un computador Windows de 64 bits, macOS **con Apple Silicon (M1 o posterior)** o Linux, con internet y al menos 3 GB libres. La descarga puede ocupar varios GB; 8 GB de RAM o más es una recomendación práctica para transcribir con comodidad. Mac Intel no es compatible con las dependencias actuales.
 - Tu propia cuenta y cuota de un agente de código. **Codex es el recorrido con más pruebas reales de este proyecto.** Claude Code y OpenCode tienen adaptadores, pero debes instalarlos e iniciar sesión antes.
 - Una carpeta local para recibir videos. Si quieres enviarlos desde el teléfono, configura Google Drive para escritorio y espera a que la carpeta se sincronice.
 - En Windows se necesita WinGet; si falta, instala «App Installer» desde Microsoft Store. En macOS se necesita Homebrew. En Linux la instalación puede solicitar `sudo` y la sincronización de Drive se configura por separado.

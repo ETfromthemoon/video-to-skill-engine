@@ -15,6 +15,8 @@ Un video sin voz puede generar una skill visual. El trabajador de enlaces `.txt`
 
 ## Instalar
 
+Sistemas admitidos: **Windows de 64 bits, macOS Apple Silicon y Linux** con Python 3.11/3.12. Mac Intel no es compatible con las dependencias actuales; el asistente lo detecta antes de instalar. La matriz de Linux valida Ubuntu.
+
 **Primera vez:** sigue [Empieza aquí](EMPIEZA-AQUI.md). Consulta [las pruebas y sus límites](docs/QUALITY.md) antes de distribuir el workflow. La cuenta y la cuota del agente de código que elijas pertenecen a cada usuario.
 
 1. Descarga el ZIP del repositorio y descomprímelo en una carpeta permanente **de ruta corta** (por ejemplo `C:\ReelSkillFactory`): Windows limita las rutas a 260 caracteres y una carpeta muy anidada hace fallar la instalación. Instala Google Drive para escritorio si aún no lo tienes; inicia sesión y crea una carpeta para recibir videos. Espera a que la carpeta aparezca también en el computador.
@@ -126,7 +128,7 @@ El agente de código elegido recibe la transcripción, OCR y frames seleccionado
 
 ## Pruebas y desarrollo
 
-Los instaladores ejecutan una prueba real de video/OCR antes de declarar preparadas las dependencias. Para probar solamente esa etapa, sin cuentas ni servicios, usa `setup.ps1 -PrepareOnly` o `sh setup.sh --prepare-only`; después ejecuta sin esa opción para completar la puesta en marcha. CI usa el mismo instalador en Windows, Linux y macOS Intel/Apple Silicon. [Contrato y límites de esta prueba](docs/INSTALL.md).
+Los instaladores ejecutan una prueba real de video/OCR antes de declarar preparadas las dependencias. Para probar solamente esa etapa, sin cuentas ni servicios, usa `setup.ps1 -PrepareOnly` o `sh setup.sh --prepare-only`; después ejecuta sin esa opción para completar la puesta en marcha. CI usa el mismo instalador en Windows, Ubuntu y macOS Apple Silicon, y comprueba el rechazo temprano de Mac Intel. [Contrato y límites de esta prueba](docs/INSTALL.md).
 
 ```text
 pip install -e ".[dev]"

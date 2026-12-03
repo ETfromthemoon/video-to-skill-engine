@@ -63,6 +63,10 @@ fi
 platform=$(uname -s)
 case "$platform" in
     Darwin)
+        if [ "$(uname -m)" != arm64 ]; then
+            echo 'macOS requiere Apple Silicon (M1 o posterior) con Terminal nativa, sin Rosetta. Las dependencias actuales de OCR/Whisper no permiten una instalación compatible en Mac Intel. No se instaló nada.' >&2
+            exit 1
+        fi
         if ! command -v brew >/dev/null 2>&1; then
             echo 'Falta Homebrew. Instálalo desde https://brew.sh/ y repite ./setup.sh.' >&2
             exit 1

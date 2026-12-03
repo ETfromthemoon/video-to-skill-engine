@@ -2,6 +2,8 @@
 
 Para la primera instalación sigue [Empieza aquí](../EMPIEZA-AQUI.md). Esta página amplía opciones y soluciones. El programa y la carpeta de entrada deben ser carpetas distintas; la biblioteca privada también queda fuera del repositorio y de la entrada.
 
+**Sistemas admitidos:** Windows de 64 bits, macOS con Apple Silicon y Linux con Python 3.11/3.12 compatible. En Mac Intel falta una versión compatible de ONNX Runtime requerida por Watch Skill; el instalador se detiene antes de descargar dependencias. Si tienes Apple Silicon, abre Terminal de forma nativa, sin Rosetta. La matriz Linux valida Ubuntu; otras distribuciones pueden requerir preparar Python con su gestor de paquetes.
+
 ## Qué se prepara y qué configura cada persona
 
 | Elemento | Preparación |
