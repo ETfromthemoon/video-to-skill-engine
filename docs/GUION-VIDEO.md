@@ -6,6 +6,8 @@ Graba una demostración con un video propio sencillo o con `scripts/create_sampl
 
 Usa una biblioteca de demostración o encuadra únicamente la tarjeta del ejemplo. Oculta cuentas, correos, otras skills, rutas personales y notificaciones. No grabes credenciales ni pantallas de inicio de sesión. Para el ejemplo, puedes elegir el nombre `formularios-claros`; antes de aprobar, verifica que no exista otra skill con ese nombre. La aprobación que se muestra debe corresponder a una muestra que hayas revisado realmente.
 
+Muestra en un rótulo los sistemas admitidos: Windows de 64 bits, Mac con Apple Silicon y Linux. Esta versión no admite Mac Intel. No presentes la instalación como universal para cualquier computador.
+
 Enlace de la descripción: https://github.com/ETfromthemoon/video-to-skill-engine
 
 ## Versión principal: 2–3 minutos
