@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .demo import motion_evidence_ready, read_demo, requires_motion, skill_revision
 from .fsutil import atomic_write_text
+from .repair import WORKFLOW_ID, card_id, read_report
 import contextlib
 
 
@@ -32,15 +33,37 @@ def _list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
+def _repair_controls(item_id: str, token: str, state_dir: Path, activity: dict | None) -> str:
+    report = read_report(state_dir, item_id)
+    message = (activity or {}).get(item_id, "")
+    summary = ""
+    if report:
+        label = {"completed": "Informe de Codex", "failed": "Reparación pendiente",
+                 "running": "Reparación en curso o interrumpida"}.get(str(report.get("status")), "Informe")
+        summary = f'<details><summary>{_text(label)}</summary><pre>{_text(report.get("summary"))}</pre></details>'
+    help_title = "Ayuda con el workflow" if item_id == WORKFLOW_ID else "Ayuda con este módulo"
+    return (f'<details class="repair"><summary>{help_title}</summary>'
+            '<p class="meta">Codex recibirá el contexto técnico y podrá corregir este proyecto en segundo plano. '
+            'Los cambios y el informe quedan en tu equipo; no se publican ni se aprueban skills. '
+            'Requiere Codex instalado y una sesión iniciada.</p>'
+            f'<form method="post" action="/action"><input type="hidden" name="token" value="{_text(token)}">'
+            f'<input type="hidden" name="item_id" value="{_text(item_id)}">'
+            '<button name="action" value="repair">Reparar con Codex</button></form>'
+            f'<p role="status">{_text(message)}</p></details>{summary}')
+
+
 def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | None = None,
-                 activity: dict | None = None, invocation: str = "{name}",
-                 harness_label: str = "tu agente de código") -> str:
+                 activity: dict | None = None, invocation: str = "${name}",
+                 harness_label: str = "tu agente de código", workflow_error: str = "") -> str:
     """Render the vault. ``invocation`` is the harness format, e.g. "/{name}" or "${name}"."""
     cards = []
     opened = False
-    for item_id, record in sorted(state.items(), reverse=True):
-        if not isinstance(item_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", item_id) or not isinstance(record, dict):
+    for key, record in sorted(state.items(), reverse=True):
+        if not isinstance(key, str) or not isinstance(record, dict):
             continue
+        if "/" in key or "\\" in key:
+            continue
+        item_id = card_id(key)
         result_path = jobs_dir / item_id / "result.json"
         result = {}
         if result_path.is_file():
@@ -50,7 +73,7 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                     result = {}
             except (OSError, ValueError):
                 pass
-        title = _text(result.get("title") or item_id)
+        title = _text(result.get("title") or record.get("filename") or key)
         activation_path = jobs_dir / item_id / "activation.json"
         activated = activation_path.exists()
         activation = {}
@@ -62,7 +85,7 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
             except (OSError, ValueError):
                 pass
         status = "Activa" if activated else _text(STATUS_LABELS.get(str(record.get("status")), "Pendiente"))
-        description = _text(result.get("description") or record.get("error") or "En proceso o pendiente de revisión.")
+        description = result.get("description") or record.get("error") or "En proceso o pendiente de revisión."
         draft_path = record.get("draft_path", "")
         draft_name = result.get("slug", "")
         if draft_path and Path(draft_path).is_file():
@@ -180,7 +203,7 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                      '<label>¿Qué falta o qué cambiarías?<textarea name="feedback" minlength="10" maxlength="2000" required '
                      'placeholder="Ej.: La skill omitió el paso visual de los primeros segundos y la muestra no lo aplica"></textarea></label>'
                      '<button name="action" value="correct">Corregir y crear otro ejemplo</button></form></details>')
-        if token and record.get("status") == "needs_review" and draft_path and not activated:
+        if token and record.get("status") == "needs_review" and not activated:
             link += (f'<form method="post" action="/action"><input type="hidden" name="token" value="{_text(token)}">'
                      f'<input type="hidden" name="item_id" value="{_text(item_id)}">'
                      '<label>Qué falta para corregir este borrador<textarea name="feedback" minlength="10" maxlength="2000" required></textarea></label>'
@@ -195,6 +218,8 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
         skill = result.get("instructions_md", "")
         if skill and not activated:
             link += f'<details><summary>Ver instrucciones de la skill</summary><pre>{_text(skill)}</pre></details>'
+        if token:
+            link += _repair_controls(item_id, token, state_dir, activity)
         preview = ""
         visual_path = jobs_dir / item_id / "visual.json"
         if visual_path.is_file():
@@ -211,12 +236,15 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                 pass
         expanded = record.get("status") == "draft" and not activated and not opened
         opened = opened or expanded
-        invocation = f' · ${_text(skill_name)}' if activated and skill_name else ""
+        invocation_label = f' · {_text(invocation.replace("{name}", skill_name))}' if activated and skill_name else ""
         cards.append(f'<details class="card"{" open" if expanded else ""}>'
                      f'<summary><span class="badge">{status}</span><span class="card-title">{title}</span>'
-                     f'<span class="meta">{_text(description)}{invocation}</span></summary>'
+                     f'<span class="meta">{_text(description)}{invocation_label}</span></summary>'
                      f'<div class="card-content">{preview}{link}</div></details>')
     content = "\n".join(cards) if cards else "<p>Aún no hay videos procesados.</p>"
+    help_panel = _repair_controls(WORKFLOW_ID, token, state_dir, activity) if token else ""
+    if workflow_error:
+        help_panel = f'<p class="warning">El flujo requiere atención: {_text(workflow_error)}</p>' + help_panel
     image_source = "'self'" if token is not None else "file:"
     return ('<!doctype html><html lang="es"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -224,7 +252,7 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
             f'<title>Bóveda de skills</title><style>{STYLE}</style><main><h1>Bóveda de skills</h1>'
              '<p>Revisa el ejemplo. Si te sirve, elige un nombre y aprueba; si falta algo, pide un cambio. '
              '<a href="/">Actualizar progreso</a>.</p>'
-            f'<div class="grid">{content}</div></main></html>')
+            f'{help_panel}<div class="grid">{content}</div></main></html>')
 
 
 def write_vault(state: dict, jobs_dir: Path, state_dir: Path) -> Path:

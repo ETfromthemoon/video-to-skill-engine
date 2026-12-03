@@ -255,11 +255,15 @@ def normalize_source_url(value: str) -> tuple[str, str]:
 
 
 def find_source_url(text: str) -> tuple[str, str]:
+    threads_link = False
     for match in URLS.finditer(text):
         try:
             return normalize_source_url(match.group(0))
         except WorkflowError:
-            pass
+            with contextlib.suppress(ValueError):
+                threads_link |= urlsplit(match.group(0)).hostname in {"threads.com", "www.threads.com", "threads.net", "www.threads.net"}
+    if threads_link:
+        raise WorkflowError("Este enlace de Threads no se puede descargar con el motor actual. Guarda el video .mp4 o .mov en la carpeta de entrada para analizarlo.")
     raise WorkflowError("El archivo no contiene un enlace válido de Instagram, YouTube o TikTok")
 
 
@@ -473,7 +477,7 @@ def validate_source_map(source_map: dict, transcript: str, visual: dict | None) 
     count = source_map.get("promised_count")
     if count is not None and (type(count) is not int or count < 1):
         raise WorkflowError("Cantidad anunciada inválida")
-    if count is not None and count != len(lessons) and not source_map.get("gaps"):
+    if count is not None and count > len(lessons) and not source_map.get("gaps"):
         raise WorkflowError("La lista anunciada está incompleta sin declarar vacíos")
     for index, lesson in enumerate(lessons, 1):
         if not isinstance(lesson, dict) or lesson.get("id") != f"L{index}":
@@ -536,6 +540,8 @@ def _generate(source: str, transcript: dict, workdir: Path, *, source_type: str,
                        for index, frame in enumerate(frames, 1)]}
     if task_intent:
         data["task_intent"] = task_intent
+    if revision_feedback:
+        data["revision_feedback"] = revision_feedback
     source_map = _model_json("source_map.md", "source_map_schema.json", "source-map.json",
                              workdir, {"video_data_json": data}, image_paths, search=False)
     try:
@@ -556,7 +562,7 @@ def _generate(source: str, transcript: dict, workdir: Path, *, source_type: str,
     result["source_map"] = source_map
     result["fidelity_review"] = review
     incomplete_list = (source_map["promised_count"] is not None
-                       and source_map["promised_count"] != len(source_map["lessons"]))
+                       and source_map["promised_count"] > len(source_map["lessons"]))
     if result["status"] == "skillable" and (review["verdict"] != "pass" or incomplete_list):
         result["status"] = "needs_review"
         result["review_reason"] = "missing_context"

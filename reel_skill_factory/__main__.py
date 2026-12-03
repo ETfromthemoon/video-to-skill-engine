@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -94,15 +93,8 @@ def main() -> int:
         print(evaluate(_load(args.config), args.item_id, args.scenario, args.expected))
         return 0
     if args.command == "demo":
-        from .demo import create_demo
-        from .library import draft_dir
-        config = _load(args.config)
-        record = load_state().get(args.item_id, {})
-        if record.get("status") != "draft":
-            raise WorkflowError("Este video no tiene un borrador listo")
-        job = JOBS_DIR / args.item_id
-        result = json.loads((job / "result.json").read_text(encoding="utf-8"))
-        print(create_demo(draft_dir(config, args.item_id) / "SKILL.md", job, result))
+        from .worker import retry_demo
+        print(retry_demo(_load(args.config), args.item_id))
         return 0
     if args.command == "activate":
         for path in activate(_load(args.config), args.item_id, targets=args.target,

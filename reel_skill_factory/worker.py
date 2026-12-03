@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import time
@@ -72,6 +73,43 @@ def load_state() -> dict:
         return state_store.load_state(STATE_PATH, LEGACY_STATE_PATH)
     except state_store.StateError as exc:
         raise WorkflowError(str(exc)) from exc
+
+
+def recover_interrupted_demos(state: dict) -> bool:
+    """Call only with worker_lock held: no legitimate demo writer can be active."""
+    changed = False
+    for record in state.values():
+        if record.get("status") == "demo_processing":
+            record.update(status="draft", demo_error="La demostración se interrumpió. Pulsa Crear ejemplo para reintentar.")
+            changed = True
+    return changed
+
+
+def retry_demo(config, item_id: str) -> Path:
+    """Shared UI/CLI recovery; never regenerate the skill or approve it implicitly."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
+        raise WorkflowError("ID de video inválido")
+    with worker_lock():
+        state = load_state()
+        record = state.get(item_id, {})
+        if record.get("status") not in {"draft", "demo_processing"}:
+            raise WorkflowError("Este video no tiene un borrador listo")
+        job = JOBS_DIR / item_id
+        result = json.loads((job / "result.json").read_text(encoding="utf-8"))
+        if not isinstance(result, dict):
+            raise WorkflowError("Resultado local inválido")
+        record["status"] = "demo_processing"
+        save_state(state)
+        try:
+            path = create_demo(draft_dir(config, item_id) / "SKILL.md", job, result)
+            record.pop("demo_error", None)
+            return path
+        except Exception as exc:
+            record["demo_error"] = str(exc)
+            raise
+        finally:
+            record["status"] = "draft"
+            save_state(state)
 
 
 def retry_delay(attempts: int) -> float:
@@ -205,8 +243,8 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
     previous = state.get(item.item_id, {}).copy()
     if options.refresh_draft:
         old_result = job_dir / "result.json"
-        if not old_result.is_file() or not (draft_dir(config, item.item_id) / "SKILL.md").is_file():
-            raise WorkflowError("Falta el resultado o borrador local anterior")
+        if not old_result.is_file():
+            raise WorkflowError("Falta el resultado local anterior")
         history = job_dir / "history" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
                                          + "-" + uuid.uuid4().hex[:6])
         history.mkdir(parents=True, exist_ok=False)
@@ -302,6 +340,8 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
             print("Otro procesamiento está en curso; esta pasada se omite", flush=True)
             return 0, 0
         state = load_state()
+        if recover_interrupted_demos(state):
+            save_state(state)
         for path in inbox_files(config.inbox_dir):
             key = path.name
             previous = state.get(key, {}).copy()
@@ -318,9 +358,8 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
                 previous = state.get(key, {}).copy()
                 if previous.get("status") == "draft" and options.target_id and not options.refresh_draft:
                     raise WorkflowError("Este video ya tiene un borrador local; usa --refresh-draft")
-                if options.refresh_draft and (previous.get("status") not in {"draft", "needs_review"}
-                                              or not (draft_dir(config, key) / "SKILL.md").is_file()):
-                    raise WorkflowError("Solo se puede actualizar un borrador existente")
+                if options.refresh_draft and previous.get("status") not in {"draft", "needs_review"}:
+                    raise WorkflowError("Solo se puede actualizar un borrador o análisis pendiente")
                 if previous.get("status") in {"draft", "demo_processing", "not_skillable", "needs_review"} and not options.target_id:
                     continue
                 if _skip_failed(previous, options):

@@ -12,6 +12,10 @@ from reel_skill_factory.core import (
 
 
 class UrlTests(unittest.TestCase):
+    def test_threads_link_explains_video_upload_fallback(self):
+        with self.assertRaisesRegex(WorkflowError, 'Threads.*mp4'):
+            find_reel_url('https://www.threads.com/share/example')
+
     def test_share_url_is_canonical_and_drops_tracking(self):
         url, code = find_reel_url(
             "Mira esto: https://www.instagram.com/reel/ABC_123-/?igsh=secret123"
@@ -148,7 +152,7 @@ class GenerationTests(unittest.TestCase):
                 if output.name == "generation.json":
                     self.assertIn('"revision_feedback": "Corregir jerarquía"', kwargs["input_text"])
                 if output.name == "source-map.json":
-                    self.assertNotIn('"revision_feedback": "Corregir jerarquía"', kwargs["input_text"])
+                    self.assertIn('"revision_feedback": "Corregir jerarquía"', kwargs["input_text"])
 
             with patch("reel_skill_factory.core.run", side_effect=fake_run):
                 generated = generate("video de prueba", {"transcripcion": "",
@@ -179,6 +183,20 @@ class GenerationTests(unittest.TestCase):
         validate_fidelity(review, source_map)
         self.assertEqual(review["verdict"], "review")
         self.assertIn("L2", review["issues"][0])
+
+    def test_extra_lesson_does_not_make_a_complete_list_incomplete(self):
+        source_map = {"thesis": "El video enseña un paso y añade una aclaración útil.",
+                      "audience": "Equipos", "format": "sequence", "promised_count": 1,
+                      "lessons": [{"id": f"L{i}", "point": point, "basis": "explicit",
+                                   "evidence": self.result["evidence"]}
+                                  for i, point in enumerate(("Definir el problema", "Aclaración adicional"), 1)],
+                      "gaps": [], "unproven_claims": [], "editorial_needs": []}
+        review = {"verdict": "pass", "covered_ids": ["L1", "L2"], "issues": [],
+                  "editorial_additions": [], "summary": "El paso anunciado y la aclaración están presentes."}
+        with tempfile.TemporaryDirectory() as temp, patch('reel_skill_factory.core._model_json',
+                side_effect=[source_map, self.result.copy(), review]):
+            result = generate('video de prueba', {'transcripcion': self.transcript, 'duracion_seg': 6}, Path(temp))
+        self.assertEqual(result['status'], 'skillable')
 
     def test_failed_fidelity_gets_one_revision_before_draft(self):
         source_map = {"thesis": "El video enseña a definir el problema y luego probar una solución.",

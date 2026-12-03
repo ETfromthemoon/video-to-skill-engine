@@ -11,6 +11,9 @@ from reel_skill_factory.visual import inspect_video
 
 
 def main():
+    import whisper
+    import yt_dlp
+    assert callable(whisper.load_model) and callable(yt_dlp.YoutubeDL)
     executable = Path(sys.executable).parent / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)

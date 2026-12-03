@@ -39,6 +39,63 @@ class StateStoreTests(unittest.TestCase):
         with self.assertRaises(state_store.StateError):
             state_store.load_state(self.db, legacy)
 
+    def test_interrupted_old_migration_recovers_without_overwriting_new_records(self):
+        legacy = Path(self.temp.name) / "results.json"
+        claimed = legacy.with_name("results.json.migrating")
+        claimed.write_text(json.dumps({"a": {"status": "draft"}, "b": {"status": "failed"}}))
+        state_store.save_state(self.db, {"a": {"status": "approved"}, "new": {"status": "draft"}})
+        state = state_store.load_state(self.db, legacy)
+        self.assertEqual(state["a"]["status"], "approved")
+        self.assertIn("b", state)
+        self.assertIn("new", state)
+        self.assertTrue(legacy.with_name("results.json.migrated").is_file())
+
+    def test_interruption_rolls_back_and_retry_keeps_source(self):
+        legacy = Path(self.temp.name) / "results.json"
+        legacy.write_text(json.dumps({"a": {"status": "draft"}}))
+        real_import = state_store._import_legacy
+
+        def interrupted(connection, source):
+            real_import(connection, source)
+            raise RuntimeError("power loss before commit")
+
+        with patch.object(state_store, "_import_legacy", side_effect=interrupted):
+            with self.assertRaises(RuntimeError):
+                state_store.load_state(self.db, legacy)
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(state_store.load_state(self.db), {})
+        self.assertEqual(state_store.load_state(self.db, legacy), {"a": {"status": "draft"}})
+
+    def test_committed_migration_not_replayed_when_archive_fails(self):
+        legacy = Path(self.temp.name) / "results.json"
+        legacy.write_text(json.dumps({"a": {"status": "draft"}}))
+        with patch.object(Path, "rename", side_effect=PermissionError("locked")):
+            with self.assertRaises(state_store.StateError):
+                state_store.load_state(self.db, legacy)
+        state_store.save_state(self.db, {})
+        self.assertEqual(state_store.load_state(self.db, legacy), {})
+        self.assertTrue(legacy.with_name("results.json.migrated").is_file())
+
+    def test_concurrent_migration_returns_complete_state(self):
+        legacy = Path(self.temp.name) / "results.json"
+        expected = {str(i): {"status": "draft"} for i in range(30)}
+        legacy.write_text(json.dumps(expected))
+        results, errors = [], []
+
+        def read():
+            try:
+                results.append(state_store.load_state(self.db, legacy))
+            except Exception as exc:
+                errors.append(str(exc))
+
+        threads = [threading.Thread(target=read) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [expected] * 4)
+
     def test_update_record_merges_and_drops_none(self):
         state_store.save_state(self.db, {"a": {"status": "failed", "error": "x"}})
         record = state_store.update_record(self.db, "a", {"status": "draft", "error": None})

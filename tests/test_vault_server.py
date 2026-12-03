@@ -99,6 +99,26 @@ class VaultServerTests(unittest.TestCase):
         self.assertEqual(self.post(action="activate", skill_name="Bad Name").status, 400)
         self.assertEqual(self.post(action="correct", feedback="corto").status, 400)
 
+    def test_repair_requires_token_origin_and_runs_with_project_context(self):
+        self.assertEqual(self.post(action="repair", token="wrong").status, 403)
+        worker.save_state({"ABC123": {"status": "failed", "error": "network failure"}})
+        with patch.object(vault_server, "run_repair", return_value="Informe listo") as repair:
+            self.assertEqual(self.post(action="repair").status, 303)
+            self.wait_idle()
+        self.assertEqual(repair.call_args.args[0], vault_server.ROOT)
+        self.assertEqual(repair.call_args.args[3]["record"]["error"], "network failure")
+        self.assertIn("Informe listo", self.app.activity.texts()["ABC123"])
+
+    def test_config_and_state_errors_keep_repair_panel_accessible(self):
+        self.app.config = None
+        self.app.config_error = "Config no disponible"
+        with patch.object(vault_server, "load_state", side_effect=worker.WorkflowError("DB rota")):
+            self.assertEqual(self.request("GET", "/").status, 200)
+            with patch.object(vault_server, "run_repair", return_value="Diagnóstico") as repair:
+                self.assertEqual(self.post(action="repair", item_id="_workflow").status, 303)
+                self.wait_idle("_workflow")
+                self.assertEqual(repair.call_args.args[3]["workflow_error"], "DB rota")
+
     def test_activate_only_accepts_gaps_when_checkbox_is_sent(self):
         with patch.object(vault_server, "activate", return_value=[Path("x")]) as activate:
             self.assertEqual(self.post(action="activate", skill_name="mi-skill").status, 303)
