@@ -37,10 +37,22 @@ function Install-WingetPackage {
     Refresh-SessionPath
 }
 
+function Add-CodexDesktopPath {
+    # Codex Desktop (winget OpenAI.Codex) keeps codex.exe in a versioned folder that is not on PATH.
+    $root = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
+    if (-not (Test-Path -LiteralPath $root)) { return }
+    $cli = Get-ChildItem -LiteralPath $root -Directory |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'codex.exe') -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($cli) { $env:Path = $cli.DirectoryName + ';' + $env:Path }
+}
+
 function Ensure-Tool {
     param([string]$Name, [string]$PackageId)
+    if ($Name -eq 'codex' -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexDesktopPath }
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
         Install-WingetPackage $PackageId
+        if ($Name -eq 'codex') { Add-CodexDesktopPath }
         if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
             throw "$PackageId se instaló, pero $Name no aparece en PATH. Abre otra terminal y repite ./setup.ps1."
         }
