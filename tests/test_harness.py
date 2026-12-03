@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,15 +29,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(harness.invocation("custom", "mi-skill", "usa {name}"), "usa mi-skill")
 
     def test_detects_installed_clis(self):
-        with patch.object(harness.shutil, "which", side_effect=lambda name: "/bin/x" if name == "opencode" else None),              patch.object(harness, "codex_desktop_cli", return_value=None):
+        with patch.object(harness.shutil, "which", side_effect=lambda name: "/bin/x" if name == "opencode" else None), \
+             patch.object(harness, "codex_desktop_cli", return_value=None):
             self.assertEqual(harness.detect_harnesses(), ["opencode"])
 
+    @unittest.skipUnless(sys.platform == "win32", "Codex Desktop's CLI folder only exists on Windows")
     def test_finds_codex_desktop_cli_outside_path(self):
         with tempfile.TemporaryDirectory() as temp:
             cli = Path(temp) / "OpenAI" / "Codex" / "bin" / "abc123" / "codex.exe"
             cli.parent.mkdir(parents=True)
             cli.write_bytes(b"")
-            with patch.object(harness.os, "name", "nt"), patch.dict("os.environ", {"LOCALAPPDATA": temp}), \
+            with patch.dict("os.environ", {"LOCALAPPDATA": temp}), \
                  patch.object(harness.shutil, "which", return_value=None):
                 self.assertEqual(harness.find_executable("codex"), str(cli))
                 self.assertIn("codex", harness.detect_harnesses())
