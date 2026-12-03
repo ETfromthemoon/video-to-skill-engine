@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from .harness import HARNESS_NAMES
+from .harness import HARNESS_NAMES, codex_desktop_cli
 
 BACKEND_NAMES = HARNESS_NAMES
 MODEL_TIMEOUT_SECONDS = 900
@@ -159,12 +159,11 @@ def _prompt_with_contract(prompt: str, schema_path: Path, images: list[Path], re
 def codex_env() -> dict[str, str]:
     """PATH that also finds the Codex Desktop CLI on Windows (versioned folder)."""
     env = os.environ.copy()
-    if shutil.which("codex", path=env.get("PATH")) or os.name != "nt":
+    if shutil.which("codex", path=env.get("PATH")):
         return env
-    root = Path(env.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
-    candidates = sorted(root.glob("*/codex.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if candidates:
-        env["PATH"] = str(candidates[0].parent) + os.pathsep + env.get("PATH", "")
+    desktop = codex_desktop_cli()
+    if desktop:
+        env["PATH"] = str(desktop.parent) + os.pathsep + env.get("PATH", "")
     return env
 
 

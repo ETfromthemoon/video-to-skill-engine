@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .core import Config, WorkflowError, load_config, normalize_source_url
-from .harness import detect_harnesses, get_profile
+from .harness import detect_harnesses, find_executable, get_profile
 from .lifecycle import install_targets
 
 
@@ -107,11 +107,11 @@ def _check_harness(config: Config | None, report, *, ping: bool = False) -> None
         found = _tool(command[0]) if command else None
         report("OK" if found else "FALTA", "Comando personalizado", found or "revisa harness_command")
     else:
-        found = _tool(profile.executable or name)
+        found = _tool(profile.executable or name) or find_executable(profile.executable or name)
         report("OK" if found else "FALTA", profile.label, found or profile.install_hint)
         if found and name == "codex":
-            report("OK" if _probe(["codex", "login", "status"]) else "FALTA", "Codex login", "usa codex login si falta")
-            help_text = _output(["codex", "exec", "--help"]) or ""
+            report("OK" if _probe([found, "login", "status"]) else "FALTA", "Codex login", "usa codex login si falta")
+            help_text = _output([found, "exec", "--help"]) or ""
             required = ("--image", "--output-schema", "--ephemeral", "--ignore-user-config", "--strict-config")
             missing = [flag for flag in required if flag not in help_text]
             report("FALTA" if missing else "OK", "Codex compatible",

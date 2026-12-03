@@ -68,10 +68,30 @@ def get_profile(name: str) -> HarnessProfile:
         raise ValueError(f"harness debe ser uno de: {', '.join(HARNESS_NAMES)}") from exc
 
 
+def codex_desktop_cli() -> Path | None:
+    """Codex Desktop on Windows keeps its CLI in a versioned folder that is not on PATH."""
+    if os.name != "nt":
+        return None
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
+    candidates = sorted(root.glob("*/codex.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[0] if candidates else None
+
+
+def find_executable(name: str) -> str | None:
+    """Locate a harness CLI: PATH first, then known per-app install folders."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == "codex":
+        desktop = codex_desktop_cli()
+        return str(desktop) if desktop else None
+    return None
+
+
 def detect_harnesses() -> list[str]:
-    """Harnesses whose CLI is on PATH, in a stable preference order."""
+    """Harnesses whose CLI is installed, in a stable preference order."""
     return [name for name, profile in profiles().items()
-            if profile.executable and shutil.which(profile.executable)]
+            if profile.executable and find_executable(profile.executable)]
 
 
 def skill_dirs(harness: str, override: tuple[Path, ...] = ()) -> list[Path]:
