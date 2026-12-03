@@ -11,7 +11,7 @@ Necesitas internet, un agente de código con tu propia cuenta (Codex, Claude Cod
 
 Tus skills se guardan en tu biblioteca privada `~/.reel-skill-factory/library`. No necesitas una cuenta de GitHub y no se publican en este repositorio.
 
-Si hay un error, abre **Ayuda con este módulo → Reparar con Codex**, o **Ayuda con el workflow** arriba del panel. Codex recibe el contexto técnico, puede corregir el código local y deja un informe; no publica ni aprueba tus skills. Requiere Codex instalado y con sesión iniciada. Actualiza el progreso para ver si corrigió el problema o encontró un bloqueo. Si el informe pide reiniciar, cierra y vuelve a abrir la bóveda siguiendo la guía de instalación.
+Si hay un error, abre **Ayuda con este módulo → Reparar con Codex**, o **Ayuda con el workflow** arriba del panel. Codex recibe el contexto técnico, puede corregir el código local y deja un informe; no publica ni aprueba tus skills. Requiere Codex instalado y con sesión iniciada. Actualiza el progreso para ver si corrigió el problema o encontró un bloqueo. Si el informe pide reiniciar y tienes el inicio automático configurado, guarda tu trabajo y reinicia el computador para cargar los cambios. Cerrar una pestaña del navegador no reinicia el motor.
 
 Una demostración interrumpida permite **Crear ejemplo** para reintentar sin perder la skill. No borres la biblioteca para reinstalar. Si Drive todavía no sincroniza, espera a que el archivo esté disponible localmente. Para enlaces, crea un `.txt` con un Reel público; para Threads utiliza el archivo de video.
 
