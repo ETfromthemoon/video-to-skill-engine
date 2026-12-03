@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,18 @@ class PowerShellEncodingTests(unittest.TestCase):
         for script in [ROOT / "setup.ps1", *sorted((ROOT / "scripts").glob("*.ps1"))]:
             with self.subTest(script=script.name):
                 self.assertTrue(script.read_bytes().startswith(b"\xef\xbb\xbf"), f"{script.name} sin BOM UTF-8")
+
+
+class PowerShellNativeArgumentTests(unittest.TestCase):
+    def test_inline_python_has_no_double_quotes(self):
+        """Windows PowerShell 5.1 strips double quotes from native arguments, so
+        python -c 'print("x")' arrives as print(x) and fails. This silently broke Python
+        detection and the free-disk check in setup.ps1."""
+        inline = re.compile(r"-c'?,?\s*'([^']*)'")
+        for script in [ROOT / "setup.ps1", *sorted((ROOT / "scripts").glob("*.ps1"))]:
+            for code in inline.findall(script.read_text(encoding="utf-8-sig")):
+                with self.subTest(script=script.name, code=code[:40]):
+                    self.assertNotIn('"', code)
 
 
 if __name__ == "__main__":

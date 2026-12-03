@@ -37,10 +37,22 @@ function Install-WingetPackage {
     Refresh-SessionPath
 }
 
+function Add-CodexDesktopPath {
+    # Codex Desktop (winget OpenAI.Codex) keeps codex.exe in a versioned folder that is not on PATH.
+    $root = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
+    if (-not (Test-Path -LiteralPath $root)) { return }
+    $cli = Get-ChildItem -LiteralPath $root -Directory |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'codex.exe') -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($cli) { $env:Path = $cli.DirectoryName + ';' + $env:Path }
+}
+
 function Ensure-Tool {
     param([string]$Name, [string]$PackageId)
+    if ($Name -eq 'codex' -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexDesktopPath }
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
         Install-WingetPackage $PackageId
+        if ($Name -eq 'codex') { Add-CodexDesktopPath }
         if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
             throw "$PackageId se instaló, pero $Name no aparece en PATH. Abre otra terminal y repite ./setup.ps1."
         }
@@ -59,16 +71,41 @@ function Find-Python {
         @{ Name = 'python3.12'; Prefix = @() },
         @{ Name = 'python'; Prefix = @() }
     )
+    # Python managed by uv (common among developers) is not always registered with the py launcher.
+    if (Get-Command uv -ErrorAction SilentlyContinue) {
+        foreach ($wanted in @('3.11', '3.12')) {
+            $found = Invoke-Probe { & uv python find $wanted 2>$null }
+            if ($found) { $candidates += @{ Name = ([string]$found).Trim(); Prefix = @() } }
+        }
+    }
     foreach ($candidate in $candidates) {
         $command = Get-Command $candidate.Name -ErrorAction SilentlyContinue
         if (-not $command) { continue }
-        $arguments = @($candidate.Prefix) + @('-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-        $version = & $command.Source @arguments 2>$null
-        if ($LASTEXITCODE -eq 0 -and $version -in @('3.11', '3.12')) {
+        $arguments = @($candidate.Prefix) + @('-c', 'import sys; print(*sys.version_info[:2], sep=chr(46))')
+        $version = Invoke-Probe { & $command.Source @arguments 2>$null }
+        if ($version -in @('3.11', '3.12')) {
             return @{ Command = $command.Source; Prefix = @($candidate.Prefix) }
         }
     }
     return $null
+}
+
+function Invoke-Probe {
+    # A failed probe (e.g. "py -3.11" when that version is missing) writes to stderr.
+    # With $ErrorActionPreference = 'Stop', Windows PowerShell 5.1 turns that into a
+    # terminating error even when redirected, which aborted the whole installer.
+    param([scriptblock]$Probe)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Probe
+        if ($LASTEXITCODE -eq 0) { return $output }
+        return $null
+    } catch {
+        return $null
+    } finally {
+        $ErrorActionPreference = $previous
+    }
 }
 
 $python = Find-Python
@@ -83,7 +120,7 @@ if (-not $python) {
 $preflight = @($python.Prefix) + @('-m', 'reel_skill_factory', 'doctor', '--preinstall')
 & $python.Command @preflight
 if ($LASTEXITCODE -ne 0) { throw 'Falló el diagnóstico inicial.' }
-$diskCheck = @($python.Prefix) + @('-c', 'import shutil,sys; sys.exit(0 if shutil.disk_usage(".").free >= 3*1024**3 else 1)')
+$diskCheck = @($python.Prefix) + @('-c', 'import shutil,sys; sys.exit(0 if shutil.disk_usage(chr(46)).free >= 3*1024**3 else 1)')
 & $python.Command @diskCheck
 if ($LASTEXITCODE -ne 0) { throw 'Se necesitan al menos 3 GB libres para instalar Whisper y su modelo.' }
 
@@ -162,8 +199,9 @@ if (-not $InboxDir) {
 & $venvPython -m reel_skill_factory configure --inbox $InboxDir --harness $Harness
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo configurar la carpeta de entrada.' }
 
-if ($Harness -eq 'codex') { & codex login status *> $null }
-if ($Harness -eq 'codex' -and $LASTEXITCODE -ne 0) {
+# codex prints its login status on stderr; probe it without letting PowerShell 5.1 abort.
+$codexReady = ($Harness -ne 'codex') -or ($null -ne (Invoke-Probe { & codex login status 2>&1 }))
+if (-not $codexReady) {
     if ([Console]::IsInputRedirected) {
         throw 'Inicia sesión con codex login y repite el instalador.'
     }
