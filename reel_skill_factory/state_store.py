@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -30,30 +31,66 @@ CREATE TABLE IF NOT EXISTS jobs (
 def _connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path, timeout=30, isolation_level=None)
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA busy_timeout=30000")
-    connection.execute(_SCHEMA)
-    return connection
+    try:
+        connection.execute("PRAGMA busy_timeout=30000")
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                connection.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        connection.execute(_SCHEMA)
+        return connection
+    except BaseException:
+        connection.close()
+        raise
 
 
 def _migrate_legacy(db_path: Path, legacy_json: Path | None) -> None:
-    if db_path.exists() or legacy_json is None or not legacy_json.is_file():
+    if legacy_json is None:
         return
     claimed = legacy_json.with_name(legacy_json.name + ".migrating")
-    try:
-        legacy_json.rename(claimed)  # atomic: a concurrent process loses the race and skips
-    except OSError:
+    if not legacy_json.is_file() and not claimed.is_file():
         return
+    # Keep the source until import AND its completion marker commit together.
+    # BEGIN IMMEDIATE serializes readers migrating the same file. A pre-existing
+    # empty database or an old .migrating file is not evidence of completion.
     try:
-        legacy = json.loads(claimed.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        claimed.rename(legacy_json)
-        raise StateError(f"Estado local dañado: {legacy_json}: {exc}") from exc
-    if not isinstance(legacy, dict):
-        claimed.rename(legacy_json)
-        raise StateError(f"Estado local inválido: {legacy_json}")
-    save_state(db_path, legacy)
-    claimed.rename(legacy_json.with_name(legacy_json.name + ".migrated"))
+        with closing(_connect(db_path)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.execute("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)")
+                imported = connection.execute("SELECT 1 FROM migrations WHERE name='legacy-json-v1'").fetchone()
+                source = claimed if claimed.is_file() else legacy_json
+                if not imported and source.is_file():
+                    _import_legacy(connection, source)
+                    connection.execute("INSERT INTO migrations VALUES ('legacy-json-v1')")
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+        archive = legacy_json.with_name(legacy_json.name + ".migrated")
+        if source.is_file() and not archive.exists():
+            try:
+                source.rename(archive)
+            except FileNotFoundError:
+                if not archive.is_file():
+                    raise
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise StateError(f"No se pudo migrar el estado {legacy_json}: {exc}") from exc
+
+
+def _import_legacy(connection: sqlite3.Connection, source: Path) -> None:
+    legacy = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(legacy, dict) or any(not isinstance(value, dict) for value in legacy.values()):
+        raise StateError(f"Estado local inválido: {source}")
+    for key, value in legacy.items():
+        # Preserve newer records if an older release left a partially migrated DB.
+        connection.execute("INSERT OR IGNORE INTO jobs(item_id, record) VALUES (?, ?)",
+                           (key, json.dumps(value, ensure_ascii=False, sort_keys=True)))
 
 
 def load_state(db_path: Path, legacy_json: Path | None = None) -> dict:

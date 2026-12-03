@@ -14,13 +14,14 @@ from collections.abc import Callable
 from urllib.parse import parse_qs
 
 from . import harness
-from .core import WorkflowError, configure_models, load_config
-from .demo import create_demo, read_demo, skill_revision
+from .core import ROOT, Config, WorkflowError, configure_models, load_config
+from .demo import read_demo, skill_revision
 from .fsutil import atomic_write_json
 from .library import draft_dir
 from .lifecycle import activate, evaluate, rename_installed
 from .vault import render_vault
-from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, save_state, worker_lock
+from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, retry_demo, worker_lock
+from .repair import WORKFLOW_ID, repair_context, launch_repair as run_repair, redact
 import contextlib
 
 DEFAULT_PORT = 8766
@@ -32,7 +33,7 @@ ITEM_ID = re.compile(r"[A-Za-z0-9_-]+")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 ACTIONS = {"evaluate": "Evaluando…", "activate": "Activando…",
            "correct": "Corrigiendo borrador y preparando nueva muestra…",
-           "demo": "Preparando demostración…", "rename": "Cambiando nombre de la skill instalada…"}
+           "repair": "Codex está revisando el problema…", "demo": "Preparando demostración…", "rename": "Cambiando nombre de la skill instalada…"}
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
                     "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN"}
 
@@ -101,11 +102,34 @@ class VaultApp:
     activity: ActivityLog = field(default_factory=lambda: ActivityLog(STATE_DIR / "vault-activity.json"))
 
     def __post_init__(self) -> None:
-        self.config = load_config(self.config_path)
-        configure_models(self.config)
+        self.config_error = ""
+        self.config: Config | None = None
+        try:
+            self.config = load_config(self.config_path)
+            configure_models(self.config)
+        except WorkflowError as exc:
+            self.config = None
+            self.config_error = redact(exc)
 
     # ---- actions (run in a background thread) -------------------------------------------
     def run_action(self, action: str, item_id: str, form: Callable[[str], str | None]) -> str:
+        if action == "repair":
+            with worker_lock():
+                error = self.config_error
+                try:
+                    state = load_state()
+                except WorkflowError as exc:
+                    if item_id != WORKFLOW_ID:
+                        raise
+                    state, error = {}, redact(exc)
+                context = repair_context(ROOT, item_id, state, JOBS_DIR)
+                if error:
+                    context["workflow_error"] = error
+            return run_repair(ROOT, STATE_DIR, item_id, context)
+        if self.config is None:
+            raise WorkflowError(self.config_error)
+        if action == "demo":
+            return f"Demostración preparada: {retry_demo(self.config, item_id)}"
         if action == "correct":
             # process_inbox takes the worker lock itself.
             _, failures = process_inbox(self.config_path, ProcessOptions(
@@ -127,20 +151,8 @@ class VaultApp:
                 paths = rename_installed(self.config, item_id, form("skill_name") or "")
                 return (f"Skill renombrada. Invócala como ${form('skill_name')}. Instalada en "
                         + ", ".join(map(str, paths)))
-            return self._demo(item_id)
+            raise WorkflowError("Acción no disponible")
 
-    def _demo(self, item_id: str) -> str:
-        draft = draft_dir(self.config, item_id) / "SKILL.md"
-        job = JOBS_DIR / item_id
-        result = json.loads((job / "result.json").read_text(encoding="utf-8"))
-        if not isinstance(result, dict):
-            raise WorkflowError("Resultado local inválido")
-        path = create_demo(draft, job, result)
-        state = load_state()
-        if state.get(item_id, {}).get("status") == "demo_processing":
-            record = {key: value for key, value in state[item_id].items() if key != "demo_error"}
-            save_state({**state, item_id: {**record, "status": "draft"}})
-        return f"Demostración preparada: {path}"
 
 
 def validate_form(data: dict[str, list[str]], token: str) -> tuple[str, str, Callable[[str], str | None]]:
@@ -213,15 +225,22 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             self.send_error(404)
 
         def page(self) -> None:
-            profile = harness.get_profile(app.config.harness)
-            html = render_vault(load_state(), JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts(),
-                                invocation=app.config.invocation_hint or profile.invocation,
-                                harness_label=profile.label)
+            profile = harness.get_profile(app.config.harness if app.config else "codex")
+            error = app.config_error
+            try:
+                state = load_state()
+            except WorkflowError as exc:
+                state, error = {}, redact(exc)
+            html = render_vault(state, JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts(),
+                                invocation=(app.config.invocation_hint if app.config else None) or profile.invocation,
+                                harness_label=profile.label, workflow_error=error)
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; frame-src 'self'; "
                                            "style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
 
         def motion(self, item_id: str, index: str) -> None:
+            if app.config is None:
+                raise WorkflowError(app.config_error)
             demo = read_demo(JOBS_DIR / item_id, skill_revision(draft_dir(app.config, item_id) / "SKILL.md"))
             name = (demo or {}).get("motion_screenshots", [])[int(index)]
             if not re.fullmatch(r"motion-[a-f0-9]{16}-[0-2]\.png", name):
@@ -229,6 +248,8 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             self._image(JOBS_DIR / item_id / name)
 
         def demo(self, item_id: str) -> None:
+            if app.config is None:
+                raise WorkflowError(app.config_error)
             demo = read_demo(JOBS_DIR / item_id, skill_revision(draft_dir(app.config, item_id) / "SKILL.md"))
             html = demo.get("preview_html") if demo else None
             if not isinstance(html, str) or not html or len(html) > MAX_PREVIEW_CHARS:

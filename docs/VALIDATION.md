@@ -1,5 +1,19 @@
 # Evidencia de la primera distribución
 
+## Actualización del 3 de diciembre de 2026
+
+- Windows, Python 3.11: 147 pruebas automatizadas aprobadas y 72% de cobertura de líneas/ramas combinadas; Ruff y mypy sin hallazgos.
+- Regresiones de migración: interrupción antes y después del commit, recuperación de `.migrating`, preservación de registros nuevos y lectores concurrentes.
+- Regresiones de recuperación: un ejemplo interrumpido vuelve a borrador, el reintento conserva el estado incluso si falla y puede corregirse un análisis pendiente que aún no creó una skill.
+- Reparación: pruebas HTTP de token/Origin/Host, contexto acotado, artefactos corruptos, errores de configuración, informes y bloqueo del trabajador. La revisión independiente del código no encontró pendientes materiales.
+- Prueba real del botón en un proyecto aislado: Codex corrigió una suma deliberadamente implementada como resta y ejecutó las pruebas. El informe regresó al panel. `scripts/smoke_repair.py` permite repetir este recorrido y verifica el comportamiento independientemente de los tests que pueda editar el agente.
+- En directorios temporales privados de Windows, el sandbox puede recibir acceso denegado. El botón conserva ese bloqueo como tal; la prueba usa una carpeta normal bajo `.local-state/`, sin cambiar permisos del equipo.
+- Prueba de dependencias: importación real de Whisper y yt-dlp; codificación FFmpeg, inspección ffprobe, extracción de frames y OCR. Esta prueba no mide la fidelidad de una transcripción.
+
+Estos resultados no prueban que todos los videos produzcan una skill correcta. Las observaciones materiales de fidelidad conservan el estado de revisión; ninguna recuperación aprueba ni instala skills automáticamente. Los resultados y videos personales no forman parte de esta distribución.
+
+## Evidencia inicial
+
 Evaluación del 21 de noviembre de 2026 (Chile). No contiene resultados ni medios personales.
 
 ## Motor real

@@ -50,6 +50,47 @@ class InboxTests(unittest.TestCase):
         os.utime(path, (old, old))
         return path
 
+    def test_idle_pass_recovers_demo_even_when_inbox_is_empty(self):
+        worker.save_state({"ABC123": {"status": "demo_processing", "draft_path": "preserved"}})
+        worker.process_inbox(self.root / "config.json")
+        record = worker.load_state()["ABC123"]
+        self.assertEqual(record["status"], "draft")
+        self.assertIn("interrumpió", record["demo_error"])
+        self.assertEqual(record["draft_path"], "preserved")
+
+    def test_correction_can_retry_analysis_without_a_draft(self):
+        self.make_old('reel.txt', b'https://www.instagram.com/reel/ABC123/')
+        job = self.jobs / 'ABC123'
+        job.mkdir(parents=True)
+        (job / 'result.json').write_text(json.dumps(self.result('needs_review', 'missing_context')))
+        (job / 'analysis.md').write_text('previous analysis')
+        worker._save_transcript(job, self.transcript(), 'base')
+        worker.save_state({'ABC123': {'status': 'needs_review'}})
+        with patch.object(worker, 'generate', return_value=self.result('skillable')) as generate, \
+             patch.object(worker, 'save_draft', return_value=self.root / 'draft' / 'SKILL.md'):
+            self.assertEqual(worker.process_inbox(self.root / 'config.json', ProcessOptions(
+                target_id='ABC123', refresh_draft=True, feedback='Revisar el paso omitido')), (1, 0))
+        self.assertEqual(generate.call_args.kwargs['revision_feedback'], 'Revisar el paso omitido')
+        self.assertEqual(worker.load_state()['ABC123']['status'], 'draft')
+        self.assertEqual(len(list((job / 'history').glob('*/result.json'))), 1)
+
+    def test_retry_demo_success_and_failure_never_leave_processing_state(self):
+        job = self.jobs / "ABC123"
+        job.mkdir(parents=True)
+        (job / "result.json").write_text('{}')
+        for failure in (False, True):
+            worker.save_state({"ABC123": {"status": "demo_processing", "demo_error": "old"}})
+            with patch.object(worker, "create_demo", side_effect=WorkflowError("failed") if failure else None,
+                              return_value=job / "auto-demo.json"):
+                if failure:
+                    with self.assertRaises(WorkflowError):
+                        worker.retry_demo(self.config, "ABC123")
+                else:
+                    worker.retry_demo(self.config, "ABC123")
+            record = worker.load_state()["ABC123"]
+            self.assertEqual(record["status"], "draft")
+            self.assertEqual("demo_error" in record, failure)
+
     @staticmethod
     def transcript(text: str = "[00:01] Primero define el problema.") -> dict:
         return {"transcripcion": text, "duracion_seg": 15, "n_segmentos": 1,

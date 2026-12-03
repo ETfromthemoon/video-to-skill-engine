@@ -104,6 +104,18 @@ Con `model_cache: true`, cada etapa guarda su respuesta en `.local-state/model-c
 
 El estado de los trabajos vive en `.local-state/results.sqlite3` (SQLite en modo WAL, con transacciones). Si existía un `results.json` anterior, se migra automáticamente la primera vez y queda renombrado como `results.json.migrated`.
 
+La importación conserva el JSON hasta confirmar la transacción y puede recuperar archivos `.migrating` dejados por versiones anteriores sin reemplazar registros más recientes. Si una demostración se interrumpe, la siguiente pasada del trabajador recupera el borrador y muestra **Crear ejemplo**; también puedes ejecutar `python -m reel_skill_factory demo ID`. La recuperación no aprueba ni instala skills.
+
+## Reparar desde la bóveda
+
+Abre **Ayuda con el workflow** o **Ayuda con este módulo** y pulsa **Reparar con Codex**. El panel envía el estado y el error técnico a Codex CLI, ejecutado en segundo plano dentro del proyecto. Puedes actualizar el progreso y consultar el informe en el mismo panel. El informe distingue una corrección, un diagnóstico y un bloqueo: terminar una llamada no garantiza haber corregido el problema.
+
+Necesitas Codex CLI instalado y una sesión iniciada con `codex login`, aunque uses otro agente para generar skills. El botón usa el sandbox `workspace-write`, sin aprobación interactiva ni acceso irrestricto. En Windows selecciona el sandbox nativo sin elevación para esa llamada; no modifica tu configuración global. Si las políticas de tu equipo impiden trabajar, el informe conserva el diagnóstico y los pendientes. Consulta la [configuración oficial de Codex](https://developers.openai.com/codex/config-basic/).
+
+Codex puede editar el código del workflow y ejecutar pruebas; no hace commit, push, publicaciones ni aprobaciones de skills. El contexto automático excluye transcripciones, videos y configuración privada; filtra URLs y credenciales reconocibles de los errores. El sandbox limita escritura, no garantiza aislamiento de todas las lecturas del equipo. Las instrucciones de mantenimiento prohíben leer datos personales ajenos al diagnóstico. Los informes y prompts quedan en `.local-state/repairs/`, ignorado por Git. Un proceso auxiliar mantiene el bloqueo del trabajador mientras repara, incluso si reinicias el panel. Los cambios de código pueden requerir reiniciar la bóveda.
+
+Los enlaces de Threads todavía no se descargan automáticamente. Para esos casos, guarda el video `.mp4` o `.mov` en la carpeta de entrada; el análisis visual funciona también sin audio.
+
 ## Privacidad y límites
 
 El agente de código elegido recibe la transcripción, OCR y frames seleccionados para analizar el video. La bóveda solo responde a peticiones con cabecera `Host` `127.0.0.1:8766` o `localhost:8766`, lo que bloquea ataques de DNS rebinding desde otras webs. El repositorio compartido contiene únicamente código, prompts genéricos, documentación y pruebas. La biblioteca privada se guarda fuera de él; `.local-state/` y `config.local.json` están ignorados. No subas manualmente videos, transcripciones ni bibliotecas personales a un repositorio público. La licencia MIT cubre el código original, no concede derechos sobre videos de terceros.
@@ -117,6 +129,14 @@ ruff check reel_skill_factory tests scripts
 mypy
 coverage run -m unittest discover -s tests && coverage report
 ```
+
+Prueba real opcional del botón (requiere sesión de Codex y consume uso del modelo):
+
+```text
+python scripts/smoke_repair.py
+```
+
+Crea un proyecto de prueba en `.local-state/`, envía un fallo por HTTP y comprueba el resultado con una aserción independiente del informe de Codex. Conserva los artefactos para inspección y no usa tus skills.
 
 `requirements.lock` fija todas las dependencias con hashes (generado con `uv pip compile requirements.txt --generate-hashes --universal`). Para una instalación verificada en Windows o macOS: `pip install --require-hashes -r requirements.lock`. En Linux el instalador añade antes PyTorch CPU desde su índice propio, así que allí sigue usando `requirements.txt`. Las convenciones de código y de idioma están en [CONTRIBUTING.md](CONTRIBUTING.md).
 
