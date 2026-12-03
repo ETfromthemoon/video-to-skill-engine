@@ -199,8 +199,9 @@ if (-not $InboxDir) {
 & $venvPython -m reel_skill_factory configure --inbox $InboxDir --harness $Harness
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo configurar la carpeta de entrada.' }
 
-if ($Harness -eq 'codex') { & codex login status *> $null }
-if ($Harness -eq 'codex' -and $LASTEXITCODE -ne 0) {
+# codex prints its login status on stderr; probe it without letting PowerShell 5.1 abort.
+$codexReady = ($Harness -ne 'codex') -or ($null -ne (Invoke-Probe { & codex login status 2>&1 }))
+if (-not $codexReady) {
     if ([Console]::IsInputRedirected) {
         throw 'Inicia sesión con codex login y repite el instalador.'
     }
