@@ -1,36 +1,88 @@
-# Instalación guiada
+# Instalación y diagnóstico
 
-## Antes de empezar
+Para la primera instalación sigue [Empieza aquí](../EMPIEZA-AQUI.md). Esta página amplía opciones y soluciones. El programa y la carpeta de entrada deben ser carpetas distintas; la biblioteca privada también queda fuera del repositorio y de la entrada.
 
-Necesitas Windows 10/11 de 64 bits, o macOS/Linux con Python 3.11/3.12; internet, al menos 3 GB libres, un agente de código con tu cuenta (Codex, Claude Code, OpenCode u otro) y una carpeta local donde llegarán los videos. Con menos de 4 GB de RAM conviene usar el modelo Whisper `tiny`. El instalador comprueba estos puntos. En Linux, Google Drive para escritorio no existe; una carpeta local sirve para probar el flujo.
+**Sistemas admitidos:** Windows de 64 bits, macOS con Apple Silicon y Linux con Python 3.11/3.12 compatible. En Mac Intel falta una versión compatible de ONNX Runtime requerida por Watch Skill; el instalador se detiene antes de descargar dependencias. Si tienes Apple Silicon, abre Terminal de forma nativa, sin Rosetta. La matriz Linux valida Ubuntu; otras distribuciones pueden requerir preparar Python con su gestor de paquetes.
 
-**No pongas el programa dentro de la carpeta de Drive.** La carpeta de entrada recibe videos; la biblioteca privada guarda tus borradores. El repositorio público contiene solo el programa.
+## Qué se prepara y qué configura cada persona
 
-## Windows
+| Elemento | Preparación |
+| --- | --- |
+| Python 3.11/3.12 y entorno `.venv` | El instalador busca una versión compatible o intenta instalarla. |
+| Whisper, yt-dlp, FFmpeg/ffprobe, Watch Skill y OCR | Se instalan en el entorno del workflow y se comprueban con un video sintético. El modelo Whisper se descarga salvo que se omita expresamente. |
+| Codex | Se intenta instalar si se elige; cada persona inicia sesión con su cuenta. |
+| Claude Code / OpenCode | Instalar e iniciar sesión antes de ejecutar el asistente. Los adaptadores no tienen la misma evidencia de uso real que Codex. |
+| Drive | Instalación opcional en Windows/macOS. El usuario inicia sesión, crea su carpeta y confirma sincronización. Linux requiere sincronización propia o carpeta local. |
+| Navegador para ejemplos animados | Edge o Chrome/Chromium. Si falta, la demostración queda pendiente de evidencia visual. |
+| Bóveda e inicio automático | Tarea de usuario en Windows; launchd en macOS; systemd de usuario en Linux. Si no puede configurarse, se indican comandos manuales. |
 
-1. Descarga el ZIP y extráelo en una carpeta que no vayas a mover. Abre esa carpeta en el Explorador.
-2. En la barra de dirección del Explorador escribe `powershell` y pulsa Enter. Ejecuta `./setup.ps1`.
-3. Si Windows marca los scripts descargados como bloqueados, revisa que el ZIP venga del repositorio esperado y ejecuta `Unblock-File -Path .\setup.ps1, .\scripts\*.ps1`; luego repite `./setup.ps1`. Si una política de tu equipo prohíbe scripts, consulta a quien administra el equipo.
-4. Si eliges Codex, el instalador puede abrir el navegador para iniciar sesión; con Claude Code u OpenCode, inicia sesión antes en ese agente. También puede pedir confirmaciones de Windows para instalar aplicaciones. Cuando pregunte por la carpeta, pega su ruta **del computador**, no un enlace de Drive. En el Explorador puedes abrir la carpeta y copiar la ruta de la barra de dirección.
-5. Al finalizar, abre **Bóveda de Skills** desde el escritorio. La tarea de fondo revisa la carpeta cada cinco minutos mientras tu sesión está abierta.
+Se requieren internet, espacio disponible y permisos para instalar herramientas. El análisis utiliza la cuota del agente. No hay cuentas, credenciales ni skills del autor incluidas. El código funciona localmente; la Bóveda es una interfaz web local que necesita su proceso de fondo.
 
-Si ya tienes una carpeta local, puedes evitar la pregunta: `./setup.ps1 -InboxDir "C:\ruta\a\carpeta"`. El instalador se puede repetir para reparar dependencias. Conserva la configuración previa y avisa si intentas cambiar la carpeta sin revisar el archivo.
+## Opciones de instalación
 
-## macOS y Linux
+En Windows, desde la carpeta extraída:
 
-Abre Terminal en la carpeta extraída y ejecuta `sh setup.sh`. Introduce la ruta local de entrada cuando la pida. En macOS puedes instalar Drive para escritorio desde el instalador; en Linux, usa una carpeta local o sincronización externa. Al terminar, mantén abiertos `.venv/bin/python -m reel_skill_factory watch` y, en otra terminal, `.venv/bin/python -m reel_skill_factory vault --serve`. Abre `http://127.0.0.1:8766/`. El inicio automático persistente para estos sistemas aún no está incluido.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
+```
 
-## Primera prueba de extremo a extremo
+En macOS/Linux:
 
-1. Desde el teléfono, sube un `.mp4` corto, propio o autorizado, a la carpeta de Drive. Espera a que aparezca en el computador. Un enlace de Drive a un video no equivale al archivo de video; para un Reel público usa un `.txt` con su enlace.
-2. En Windows espera hasta cinco minutos; en macOS/Linux deja el trabajador `watch` abierto. En la bóveda pulsa «Actualizar progreso».
-3. El workflow prepara automáticamente un caso, una muestra y una revisión. En skills de movimiento verás el prototipo y tres estados capturados. Pulsa «Actualizar progreso» si aún aparece «Preparando demostración».
-4. Compara «El video enseña», el ejemplo y la evaluación breve. Si quieres leer el texto completo, abre «Ver instrucciones de la skill».
-5. Si falta algo, abre «Pedir un cambio», describe el problema y pulsa «Corregir y crear otro ejemplo». Si te convence, elige el **nombre de la skill** y pulsa «Aprobar e instalar». La bóveda muestra cómo llamarla en tu agente (`$nombre` en Codex, `/nombre` en Claude Code, `@nombre` en OpenCode). La bóveda muestra ese nombre en la tarjeta instalada y permite cambiarlo desde «Cambiar nombre». Las skills personales nunca se suben al repositorio público.
+```sh
+sh setup.sh
+```
 
-## Si algo no avanza
+| Objetivo | Windows | macOS/Linux |
+| --- | --- | --- |
+| Elegir agente | `-Harness codex` | `--harness codex` |
+| Indicar carpeta de entrada | `-InboxDir "C:\Videos"` | `--inbox "/ruta/videos"` |
+| Omitir instalación de Drive | `-SkipDriveDesktop` | `--skip-drive-desktop` |
+| Omitir inicio automático | `-NoAutostart` | `--no-autostart` |
+| Posponer descarga del modelo | `-SkipModelDownload` | `--skip-model-download` |
+| Preparar y probar dependencias sin configurar cuentas, entrada o servicios | `-PrepareOnly` | `--prepare-only` |
 
-- Ejecuta `.venv\Scripts\python.exe -m reel_skill_factory doctor` en Windows, o `.venv/bin/python -m reel_skill_factory doctor` en macOS/Linux. Las líneas `FALTA` indican lo que falta.
-- Comprueba que Drive haya descargado el archivo y que el computador esté encendido. En Windows revisa `.local-state/task.log` y el estado de la tarea «Reel Skill Factory».
-- La prueba local solo existe con Codex o Claude Code, y puede terminar con vacíos si el agente no pudo escribir archivos; revisa la respuesta y repite con un caso acotado antes de aprobar.
-- Los errores de entrada no se reintentan automáticamente. Usa `once --retry-failed` o `retry ID` desde el Python de `.venv`.
+`PrepareOnly` termina después de la prueba de medios/OCR. **No deja activo el workflow**: vuelve a ejecutar sin esa opción para configurar el agente, la carpeta y el inicio automático. Puede instalar Python o FFmpeg si faltan. Los procesos de CI usan este mismo recorrido, sin cuentas personales. El modelo omitido se descargará cuando sea necesario.
+
+El instalador puede repetirse. Conserva la configuración y avisa si intentas cambiar la entrada existente. No muevas el checkout después de configurar el inicio automático. En macOS necesitas Homebrew previamente; en Linux la disponibilidad de Python 3.11/3.12 depende de tu distribución. Puedes seleccionar un Python compatible mediante `PYTHON=/ruta/python sh setup.sh`.
+
+## Video de ejemplo sin datos personales
+
+Desde el checkout, después de preparar las dependencias:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/create_sample_video.py
+```
+
+En macOS/Linux usa `.venv/bin/python scripts/create_sample_video.py`. El comando crea `.local-state/sample-video.mp4`: un video sintético, sin audio, sobre alineación y espaciado de un formulario. Cópialo a tu carpeta de entrada y abre la Bóveda. No lo aprueba ni instala automáticamente. Sirve para comprobar el recorrido visual; para comprobar transcripción, añade después un video propio con voz.
+
+## Si el inicio automático no está disponible
+
+En macOS/Linux abre dos terminales en el checkout y mantén estos comandos activos:
+
+```sh
+.venv/bin/python -m reel_skill_factory watch
+.venv/bin/python -m reel_skill_factory vault --serve
+```
+
+En Windows utiliza `.\.venv\Scripts\python.exe` en lugar de `.venv/bin/python`. Esta alternativa es manual; para trabajar sin terminales, repite el instalador y resuelve el error de inicio automático. No inicies otra Bóveda si ya responde en `http://127.0.0.1:8766/`.
+
+El inicio automático depende de la sesión del usuario. El equipo apagado o suspendido no procesa videos. En macOS/Linux, `sh scripts/install-autostart.sh --uninstall` retira los servicios creados por este workflow.
+
+## Problemas frecuentes
+
+| Lo que ves | Qué hacer |
+| --- | --- |
+| No hay WinGet / Homebrew | Instala el requisito indicado por el asistente y repite. |
+| PowerShell bloqueado por una política de empresa | Consulta al administrador. No cambies la política global para instalar. |
+| Ruta demasiado larga en Windows | Extrae el programa en una ruta corta, como `C:\VideoToSkill`. |
+| El instalador se detuvo o perdió conexión | Conserva el mensaje y ejecútalo de nuevo; no borres la biblioteca. |
+| Falta sesión o cuota del agente | Inicia sesión con tu cuenta y comprueba tu plan/proveedor. El workflow no aporta una suscripción. |
+| Drive no muestra el video | Comprueba la cuenta, la ruta local y que el archivo esté descargado en el computador. |
+| Un enlace no se puede descargar | Puede ser privado, retirado o bloqueado. Usa un archivo de video permitido; para Threads es el recorrido admitido. |
+| Preparando ejemplo no avanza | Usa «Crear ejemplo»/«Reintentar ejemplo»; un fallo conserva el borrador. |
+| Bóveda no abre | Verifica el inicio automático y los logs; vuelve a ejecutar el instalador. |
+| Ejemplo con vacíos | Revisa la evidencia y pide una corrección. No es una aprobación automática. |
+
+Diagnóstico: `python -m reel_skill_factory doctor` usando el Python de `.venv`. Las líneas `FALTA` bloquean la puesta en marcha; `REVISAR` explica avisos o limitaciones. Logs Windows: `.local-state/task.log`; macOS: `.local-state/logs/`; Linux: registros de los servicios de usuario `reel-skill-worker` y `reel-skill-vault`.
+
+Después de aprobar, abre una conversación nueva y usa el nombre mostrado en la tarjeta. Las skills personales quedan en `~/.reel-skill-factory/library`, nunca en el repositorio público. `Reparar con Codex` sirve para fallos del programa; «Pedir un cambio» sirve para corregir lo que enseña un borrador.

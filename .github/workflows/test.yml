@@ -1,6 +1,7 @@
 name: Test
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -19,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Pure-Python unit tests on Intel; the supported Mac installer runs on Apple Silicon below.
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
         python-version: ['3.11', '3.12', '3.13']
     runs-on: ${{ matrix.os }}
     steps:
@@ -45,11 +47,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - name: Prepare isolated environment
-        run: python -m venv .venv
-      - name: Install native macOS media tools (same as setup.sh)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
       - name: Install public Codex CLI
         run: npm install -g @openai/codex
       - name: Check public CLI compatibility
@@ -58,15 +55,35 @@ jobs:
           codex --version
           codex exec --help > codex-help.txt
           python -c "from pathlib import Path; text=Path('codex-help.txt').read_text(); assert all(flag in text for flag in ('--image','--output-schema','--ephemeral','--ignore-user-config','--strict-config')), 'Update required Codex CLI flags'"
-      - name: Install and exercise dependencies
+      - name: Exercise Windows installer without personal accounts
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./setup.ps1 -PrepareOnly -SkipModelDownload
+      - name: Exercise macOS and Linux installer without personal accounts
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export PYTHON="$(command -v python)"
+          sh setup.sh --prepare-only --skip-model-download
+      - name: Verify isolated preparation and create the first-run sample
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Windows ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
-          if [ "$RUNNER_OS" = Linux ]; then "$PY" -m pip install torch --index-url https://download.pytorch.org/whl/cpu; fi
-          "$PY" -m pip install -r requirements.txt
-          "$PY" -m pip check
-          "$PY" scripts/prepare_runtime.py --skip-model
-          "$PY" scripts/smoke_runtime.py
+          "$PY" -c "from pathlib import Path; assert not Path('config.local.json').exists(), 'PrepareOnly must not configure personal input'"
+          "$PY" scripts/create_sample_video.py
+  unsupported-mac-intel:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject incompatible hardware before installing anything
+        run: |
+          if sh setup.sh --prepare-only > message.txt 2>&1; then
+            echo 'Expected an explicit compatibility error on Intel Macs'
+            exit 1
+          fi
+          grep -q 'macOS requiere Apple Silicon' message.txt
+          test ! -e .venv
+          test ! -e config.local.json
   windows-installer-syntax:
     runs-on: windows-latest
     steps:

@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 
 skip_model=0
+prepare_only=0
 skip_drive=0
 autostart=1
 harness=
@@ -10,6 +11,7 @@ inbox_dir=
 while [ "$#" -gt 0 ]; do
     option=$1
     case "$option" in
+        --prepare-only) prepare_only=1 ;;
         --skip-model-download) skip_model=1 ;;
         --skip-drive-desktop) skip_drive=1 ;;
         --no-autostart) autostart=0 ;;
@@ -61,6 +63,10 @@ fi
 platform=$(uname -s)
 case "$platform" in
     Darwin)
+        if [ "$(uname -m)" != arm64 ]; then
+            echo 'macOS requiere Apple Silicon (M1 o posterior) con Terminal nativa, sin Rosetta. Las dependencias actuales de OCR/Whisper no permiten una instalación compatible en Mac Intel. No se instaló nada.' >&2
+            exit 1
+        fi
         if ! command -v brew >/dev/null 2>&1; then
             echo 'Falta Homebrew. Instálalo desde https://brew.sh/ y repite ./setup.sh.' >&2
             exit 1
@@ -86,6 +92,7 @@ esac
 }
 
 # ---- coding agent (harness) -------------------------------------------------------------
+if [ "$prepare_only" -eq 0 ]; then
 # Order: --harness flag, existing config.local.json, first CLI found, then ask.
 if [ -z "$harness" ] && [ -f config.local.json ]; then
     harness=$(sed -n 's/.*"harness"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' config.local.json | head -n 1)
@@ -116,7 +123,6 @@ case "$platform" in
         if [ "$harness" = codex ]; then command -v codex >/dev/null 2>&1 || brew install --cask codex; fi
         # Watch Skill's portable macOS download can disappear upstream.
         # Homebrew supplies ffprobe for the native Intel/Apple Silicon platform.
-        command -v ffprobe >/dev/null 2>&1 || brew install ffmpeg
         if [ "$skip_drive" -eq 0 ] && [ ! -d '/Applications/Google Drive.app' ]; then
             brew install --cask google-drive
         fi
@@ -149,6 +155,11 @@ case "$harness" in
         echo 'Agente personalizado: define harness_command en config.local.json al terminar (ver README).' ;;
 esac
 
+fi
+if [ "$platform" = Darwin ]; then
+    command -v ffprobe >/dev/null 2>&1 || brew install ffmpeg
+fi
+
 if [ ! -x .venv/bin/python ]; then
     if ! "$python_cmd" -m venv .venv; then
         if [ "$platform" = Linux ] && command -v apt-get >/dev/null 2>&1; then
@@ -174,6 +185,12 @@ if [ "$skip_model" -eq 1 ]; then
     .venv/bin/python scripts/prepare_runtime.py --skip-model
 else
     .venv/bin/python scripts/prepare_runtime.py
+fi
+.venv/bin/python scripts/smoke_runtime.py
+if [ "$prepare_only" -eq 1 ]; then
+    echo 'Dependencias preparadas y comprobadas. No se configuraron cuentas, carpeta ni inicio automático.'
+    echo 'Para completar la instalación, ejecuta sh setup.sh sin --prepare-only y sigue EMPIEZA-AQUI.md.'
+    exit 0
 fi
 if [ -z "$inbox_dir" ] && [ -f config.local.json ]; then
     inbox_dir=$(.venv/bin/python -c 'import json; print(json.load(open("config.local.json", encoding="utf-8"))["inbox_dir"])')

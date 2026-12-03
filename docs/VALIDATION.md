@@ -1,5 +1,17 @@
 # Evidencia de la primera distribución
 
+## Preparación de 0.2.1 — 3 de diciembre de 2026
+
+- Copia limpia del código público en Windows, sin `.venv`, configuración, trabajos ni biblioteca copiados de la instalación personal. `setup.ps1 -PrepareOnly` ejecutado con Windows PowerShell 5.1: instalación de dependencias, `pip check`, carga real del modelo Whisper base y prueba de video/OCR completados con código 0. Usó Python y ffprobe ya presentes en el equipo; no equivale a probar la interfaz de instalación de esas aplicaciones en un Windows vacío.
+- Segunda ejecución del asistente con carpeta/biblioteca de prueba, Codex, sin Drive ni inicio automático: conservación de dependencias, configuración y respuesta real del agente comprobadas, código 0. Los servicios personales se conservaron.
+- Dos videos originales sintéticos procesados desde la carpeta de prueba con `once`: uno silencioso y otro con narración sintetizada. Ambos produjeron un borrador, fuente y demostración; el segundo produjo transcripción real con Whisper. Se inspeccionó que las instrucciones conservaran alineación izquierda y espaciado uniforme. No se aprobaron ni instalaron estas skills.
+- La primera vista de formulario fue omitida por el filtro de HTML activo y el evaluador la dejó en revisión. Se aclaró al generador que represente formularios con contenedores visuales sin la etiqueta `form`, manteniendo intacto el filtro. El reintento produjo HTML visible; se abrió con Edge en modo headless y se conservó una captura para inspección. El juicio automático sigue en revisión por límites de la prueba estática: no se cambió a aprobado después de capturarla. Un borrador o ejemplo en revisión no se cuenta como aprobación funcional.
+- Suite local: 158 pruebas, cobertura combinada 75%, Ruff y mypy sin hallazgos. Se corrigieron dos aserciones que comparaban rutas temporales sin resolver sus alias en Windows y macOS.
+- CI ejecuta el instalador de dependencias sin cuentas en Windows, Ubuntu y macOS Apple Silicon, además de las pruebas unitarias y controles de privacidad. Los resultados por revisión están en la [PR de instalación comunitaria](https://github.com/ETfromthemoon/video-to-skill-engine/pull/6); consultar el estado del commit que se descarga.
+- El ensayo real de instalación en Mac Intel detectó que ONNX Runtime no ofrece la versión requerida por el extra OCR de Watch Skill. Se añadió rechazo temprano y prueba explícita de ese mensaje, sin instalar paquetes. Mac Intel no se anuncia como plataforma compatible; Apple Silicon debe ejecutar Terminal nativa, sin Rosetta.
+
+Estas pruebas automatizadas y asistidas no son una sesión de usabilidad con una persona externa no técnica. Cada usuario debe iniciar sesión con su propia cuenta, confirmar sincronización de su carpeta y revisar un primer video. No se puede automatizar su consentimiento ni garantizar la fidelidad de cualquier video a partir de estos casos acotados.
+
 ## Actualización del 3 de diciembre de 2026
 
 - Windows, Python 3.11: 147 pruebas automatizadas aprobadas y 72% de cobertura de líneas/ramas combinadas; Ruff y mypy sin hallazgos.

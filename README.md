@@ -2,7 +2,7 @@
 
 ![Del video al borrador privado de skill](assets/workflow.png)
 
-Workflow local para convertir videos en skills para tu agente de código: **Codex, Claude Code, OpenCode o cualquier otro harness** que lea el formato abierto de Agent Skills (`SKILL.md`). Este repositorio comparte **el programa**, no las skills de quien lo usa. Cada persona configura su propia carpeta de entrada y conserva sus borradores y aprobaciones en una biblioteca privada fuera del checkout.
+Workflow local para convertir videos en **borradores revisables de skills** para tu agente de código. Codex es el recorrido con más pruebas reales; hay adaptadores para Claude Code, OpenCode y comandos personalizados. Este repositorio comparte **el programa**, no las skills de quien lo usa. Cada persona configura su propia carpeta de entrada y conserva sus borradores y aprobaciones en una biblioteca privada fuera del checkout.
 
 ```text
 Teléfono → video o enlace de Reel en Drive → carpeta sincronizada
@@ -14,6 +14,8 @@ Teléfono → video o enlace de Reel en Drive → carpeta sincronizada
 Un video sin voz puede generar una skill visual. El trabajador de enlaces `.txt` acepta **Reels de Instagram, videos y Shorts de YouTube y videos de TikTok**; para otras plataformas (por ejemplo Threads), guarda el archivo de video y súbelo a la carpeta. Los videos privados o retirados pueden fallar.
 
 ## Instalar
+
+Sistemas admitidos: **Windows de 64 bits, macOS Apple Silicon y Linux** con Python 3.11/3.12. Mac Intel no es compatible con las dependencias actuales; el asistente lo detecta antes de instalar. La matriz de Linux valida Ubuntu.
 
 **Primera vez:** sigue [Empieza aquí](EMPIEZA-AQUI.md). Consulta [las pruebas y sus límites](docs/QUALITY.md) antes de distribuir el workflow. La cuenta y la cuota del agente de código que elijas pertenecen a cada usuario.
 
@@ -27,6 +29,8 @@ Si PowerShell impide ejecutar scripts, consulta la [guía de instalación paso a
 En Linux no hay cliente oficial de Drive para escritorio: usa una carpeta local o una sincronización que configures tú. La biblioteca privada predeterminada es `~/.reel-skill-factory/library`, fuera del checkout y de Drive. Si necesitas cambiarla, edita `config.local.json` después de instalar.
 
 ## Enviar videos
+
+Para la primera prueba puedes crear un [video sintético de ejemplo](docs/INSTALL.md#video-de-ejemplo-sin-datos-personales), sin material personal. Si quieres enseñar el proyecto en contenido, tienes un [guion con tomas y narración](docs/GUION-VIDEO.md).
 
 Desde iPhone o Android sube un `.mp4`, `.mov`, `.m4v`, `.webm` o `.mkv` de hasta 500 MB a la carpeta sincronizada. También puedes guardar allí un `.txt` que contenga un único enlace público de Instagram, YouTube o TikTok. Si Instagram solo comparte el enlace, necesitas una acción móvil que cree ese archivo `.txt`; compartir un enlace a la carpeta no descarga el video.
 
@@ -102,6 +106,8 @@ Con `model_cache: true`, cada etapa guarda su respuesta en `.local-state/model-c
 
 ## Estado local
 
+Para conectar un panel local sin modificar la Bóveda: `python -B -m reel_skill_factory export-catalog --json`. Exporta títulos, estados, hashes y rutas privadas; no instala, aprueba ni publica skills. Consulta el [contrato de lectura del catálogo](docs/CATALOG-EXPORT.md).
+
 El estado de los trabajos vive en `.local-state/results.sqlite3` (SQLite en modo WAL, con transacciones). Si existía un `results.json` anterior, se migra automáticamente la primera vez y queda renombrado como `results.json.migrated`.
 
 La importación conserva el JSON hasta confirmar la transacción y puede recuperar archivos `.migrating` dejados por versiones anteriores sin reemplazar registros más recientes. Si una demostración se interrumpe, la siguiente pasada del trabajador recupera el borrador y muestra **Crear ejemplo**; también puedes ejecutar `python -m reel_skill_factory demo ID`. La recuperación no aprueba ni instala skills.
@@ -121,6 +127,8 @@ Los enlaces de Threads todavía no se descargan automáticamente. Para esos caso
 El agente de código elegido recibe la transcripción, OCR y frames seleccionados para analizar el video. La bóveda solo responde a peticiones con cabecera `Host` `127.0.0.1:8766` o `localhost:8766`, lo que bloquea ataques de DNS rebinding desde otras webs. El repositorio compartido contiene únicamente código, prompts genéricos, documentación y pruebas. La biblioteca privada se guarda fuera de él; `.local-state/` y `config.local.json` están ignorados. No subas manualmente videos, transcripciones ni bibliotecas personales a un repositorio público. La licencia MIT cubre el código original, no concede derechos sobre videos de terceros.
 
 ## Pruebas y desarrollo
+
+Los instaladores ejecutan una prueba real de video/OCR antes de declarar preparadas las dependencias. Para probar solamente esa etapa, sin cuentas ni servicios, usa `setup.ps1 -PrepareOnly` o `sh setup.sh --prepare-only`; después ejecuta sin esa opción para completar la puesta en marcha. CI usa el mismo instalador en Windows, Ubuntu y macOS Apple Silicon, y comprueba el rechazo temprano de Mac Intel. [Contrato y límites de esta prueba](docs/INSTALL.md).
 
 ```text
 pip install -e ".[dev]"

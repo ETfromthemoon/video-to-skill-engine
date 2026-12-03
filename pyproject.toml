@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reel-skill-factory"
-version = "0.2.0"
+version = "0.2.1"
 description = "Convierte videos (Instagram, YouTube, TikTok o archivos locales) en skills privadas revisables para agentes de código."
 readme = "README.md"
 license = { file = "LICENSE" }
