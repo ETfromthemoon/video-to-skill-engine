@@ -4,7 +4,7 @@
 
 - Instaladores con modo de preparación sin cuentas ni servicios y prueba real de medios/OCR antes de completar la instalación. CI ejecuta este mismo recorrido en Windows, Ubuntu y macOS Apple Silicon; Mac Intel se rechaza antes de instalar por dependencias incompatibles.
 - Guías unificadas para primera instalación, cuentas propias, entrada desde el teléfono, inicio automático y solución de errores; prompt para pedir ayuda a un agente.
-- Video sintético reproducible para probar el análisis visual sin datos personales y guion para presentar el proyecto en contenido.
+- Video sintético reproducible para probar el análisis visual sin datos personales.
 - Exportador JSON de solo lectura para integraciones locales: estados, rutas privadas, SHA256 y evidencias; sin aprobar ni publicar skills.
 
 ## 0.2.0 — 2026-12-03
