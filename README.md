@@ -30,7 +30,7 @@ En Linux no hay cliente oficial de Drive para escritorio: usa una carpeta local 
 
 ## Enviar videos
 
-Para la primera prueba puedes crear un [video sintético de ejemplo](docs/INSTALL.md#video-de-ejemplo-sin-datos-personales), sin material personal. Si quieres enseñar el proyecto en contenido, tienes un [guion con tomas y narración](docs/GUION-VIDEO.md).
+Para la primera prueba puedes crear un [video sintético de ejemplo](docs/INSTALL.md#video-de-ejemplo-sin-datos-personales), sin material personal.
 
 Desde iPhone o Android sube un `.mp4`, `.mov`, `.m4v`, `.webm` o `.mkv` de hasta 500 MB a la carpeta sincronizada. También puedes guardar allí un `.txt` que contenga un único enlace público de Instagram, YouTube o TikTok. Si Instagram solo comparte el enlace, necesitas una acción móvil que cree ese archivo `.txt`; compartir un enlace a la carpeta no descarga el video.
 
