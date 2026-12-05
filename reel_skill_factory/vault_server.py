@@ -13,13 +13,13 @@ from pathlib import Path
 from collections.abc import Callable
 from urllib.parse import parse_qs
 
-from . import harness
 from .core import ROOT, Config, WorkflowError, configure_models, load_config
 from .demo import read_demo, skill_revision
 from .fsutil import atomic_write_json
 from .library import draft_dir
 from .lifecycle import activate, evaluate, rename_installed
-from .vault import render_vault
+from .vault import presentation, render_vault
+from . import transitions
 from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, retry_demo, worker_lock
 from .repair import WORKFLOW_ID, repair_context, launch_repair as run_repair, redact
 import contextlib
@@ -33,7 +33,10 @@ ITEM_ID = re.compile(r"[A-Za-z0-9_-]+")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 ACTIONS = {"evaluate": "Evaluando…", "activate": "Activando…",
            "correct": "Corrigiendo borrador y preparando nueva muestra…",
-           "repair": "Codex está revisando el problema…", "demo": "Preparando demostración…", "rename": "Cambiando nombre de la skill instalada…"}
+           "repair": "Codex está revisando el problema…", "demo": "Preparando demostración…", "rename": "Cambiando nombre de la skill instalada…",
+           "discard": "Descartando…", "archive": "Archivando…", "restore": "Restaurando…",
+           "uninstall": "Desinstalando…", "reinstall": "Reinstalando…"}
+MAX_INTENT_CHARS = 500
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
                     "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN"}
 
@@ -133,7 +136,8 @@ class VaultApp:
         if action == "correct":
             # process_inbox takes the worker lock itself.
             _, failures = process_inbox(self.config_path, ProcessOptions(
-                target_id=item_id, refresh_draft=True, feedback=form("feedback")))
+                target_id=item_id, refresh_draft=True, feedback=form("feedback"),
+                task_intent=(form("intent") or "").strip() or None))
             if failures:
                 record = load_state().get(item_id, {})
                 raise WorkflowError(record.get("retry_error") or record.get("error") or "No se pudo corregir")
@@ -145,12 +149,23 @@ class VaultApp:
                 return f"Prueba terminada: {path}. Revisa los archivos y el resultado."
             if action == "activate":
                 paths = activate(self.config, item_id, accept_gaps=form("accept_gaps") == "1",
-                                 name=form("skill_name"))
+                                 name=form("skill_name"), overwrite_local=form("overwrite_local") == "1")
                 return "Skill aprobada e instalada localmente: " + ", ".join(map(str, paths))
             if action == "rename":
                 paths = rename_installed(self.config, item_id, form("skill_name") or "")
-                return (f"Skill renombrada. Invócala como ${form('skill_name')}. Instalada en "
+                invocation, label = presentation(self.config)
+                return (f"Skill renombrada. Invócala en {label} como "
+                        f"{invocation.replace('{name}', form('skill_name') or '')}. Instalada en "
                         + ", ".join(map(str, paths)))
+            if action in {"discard", "archive", "restore"}:
+                state = getattr(transitions, action)(item_id)
+                return f"Listo: ahora está {transitions.LABELS[state]}."
+            if action == "uninstall":
+                paths = transitions.uninstall(self.config, item_id, force=form("force") == "1")
+                return "Skill desinstalada; queda guardada en tu biblioteca privada. " + ", ".join(map(str, paths))
+            if action == "reinstall":
+                paths = transitions.reinstall(self.config, item_id)
+                return "Skill reinstalada en " + ", ".join(map(str, paths))
             raise WorkflowError("Acción no disponible")
 
 
@@ -167,6 +182,8 @@ def validate_form(data: dict[str, list[str]], token: str) -> tuple[str, str, Cal
             or not ITEM_ID.fullmatch(item_id) or action not in ACTIONS):
         raise ValueError(403)
     if action == "correct" and not 10 <= len((one("feedback") or "").strip()) <= 2000:
+        raise ValueError(400)
+    if len(one("intent") or "") > MAX_INTENT_CHARS:
         raise ValueError(400)
     if action in {"activate", "rename"}:
         name = one("skill_name") or ""
@@ -225,15 +242,14 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             self.send_error(404)
 
         def page(self) -> None:
-            profile = harness.get_profile(app.config.harness if app.config else "codex")
+            invocation, label = presentation(app.config)
             error = app.config_error
             try:
                 state = load_state()
             except WorkflowError as exc:
                 state, error = {}, redact(exc)
             html = render_vault(state, JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts(),
-                                invocation=(app.config.invocation_hint if app.config else None) or profile.invocation,
-                                harness_label=profile.label, workflow_error=error)
+                                invocation=invocation, harness_label=label, workflow_error=error)
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; frame-src 'self'; "
                                            "style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})

@@ -8,7 +8,14 @@ Esta referencia es opcional. Para usar el flujo cotidiano basta con enviar un vi
 
 Para la primera prueba puedes crear un [video sintético de ejemplo](INSTALL.md#video-de-ejemplo-sin-datos-personales), sin material personal.
 
-Desde iPhone o Android sube un `.mp4`, `.mov`, `.m4v`, `.webm` o `.mkv` de hasta 500 MB a la carpeta sincronizada. También puedes guardar allí un `.txt` que contenga un único enlace público de Instagram, YouTube o TikTok. Si Instagram solo comparte el enlace, necesitas una acción móvil que cree ese archivo `.txt`; compartir un enlace a la carpeta no descarga el video.
+Desde iPhone o Android sube un `.mp4`, `.mov`, `.m4v`, `.webm` o `.mkv` de hasta 500 MB a la carpeta sincronizada. También puedes guardar allí un `.txt` que contenga un único enlace público de Instagram, YouTube o TikTok. Opcionalmente, escribe en la línea siguiente al enlace **para qué quieres la skill** (hasta 500 caracteres); esa intención llega al prompt de generación y queda guardada para las correcciones:
+
+```text
+https://www.instagram.com/reel/ABC123/
+Quiero una skill para rediseñar paneles de administración que ya existen
+```
+
+Si Instagram solo comparte el enlace, necesitas una acción móvil que cree ese archivo `.txt`; compartir un enlace a la carpeta no descarga el video.
 
 Opcionalmente, [Code.gs](../google_apps_script/Code.gs) puede recibir un correo enviado desde la hoja Compartir del teléfono y crear el `.txt` en Drive. Cada usuario autoriza y configura su propia cuenta de Google. La entrada por correo no es requisito del trabajador local.
 
@@ -33,16 +40,49 @@ Si necesitas una prueba adicional con otro caso, usa el comando `evaluate ID --s
 
 Cuando estés conforme, escribe el **nombre de la skill** junto al botón **Aprobar e instalar**. Usa minúsculas, números y guiones, por ejemplo `mejorar-interfaz`. La bóveda muestra cómo invocarla en tu agente: `$mejorar-interfaz` en Codex, `/mejorar-interfaz` en Claude Code, `@mejorar-interfaz` en OpenCode. Los agentes también pueden activarla solos cuando la tarea coincide con su descripción. Si ya la aprobaste, abre **Cambiar nombre** y guarda otro nombre: el workflow actualiza la biblioteca privada y las carpetas locales gestionadas. No reemplaza un nombre ocupado ni ediciones manuales. Si la revisión señala vacíos, el botón de aprobación lo indica expresamente. La skill pasa a `~/.reel-skill-factory/library/approved/NOMBRE/SKILL.md` y se copia a la carpeta que lee tu agente (tabla de abajo). No hay publicación remota. Para instalarla también en otro agente usa `activate ID --target RUTA` o `sync-skills --target RUTA`, o fija varias carpetas con `skill_dirs`.
 
+La bóveda ordena las tarjetas de la más reciente a la más antigua y muestra arriba cuántas esperan tu revisión. En una skill activa, **Ver SKILL.md instalado** muestra el archivo que tu agente lee de verdad (puede diferir del borrador generado si lo editaste). La invocación (`$nombre`, `/nombre`, `@nombre` o tu `invocation_hint`) sigue el `harness` configurado, también en la copia estática `vault.html`.
+
+### Versiones de una skill aprobada
+
+Para mejorar una skill ya instalada abre **Mejorar esta skill**, describe el cambio y, si quieres, ajusta **Para qué quieres usar esta skill**. El trabajador regenera el borrador y prepara otra demostración; la versión instalada sigue intacta mientras tanto. Al pulsar **Aprobar e instalar vN+1** (o `activate ID`), el workflow:
+
+- copia la versión anterior (`SKILL.md`, `source.md`, `metadata.json` y `activation.json`) a `~/.reel-skill-factory/library/history/ID/vN/`;
+- incrementa `version` en `activation.json`, en los metadatos aprobados y en el estado;
+- **no reemplaza un `SKILL.md` instalado que editaste a mano** (su hash ya no coincide con el instalado). La bóveda lo avisa y pide marcar una casilla; en la CLI usa `activate ID --overwrite-local`. Tu edición se guarda antes en `history/ID/vN/local-edits/`.
+
+El nombre se conserva entre versiones; para cambiarlo usa **Cambiar nombre** o `rename`.
+
+### Estados
+
+Además del estado del análisis (`draft`, `needs_review`…), cada tarjeta tiene un estado de ciclo de vida, guardado en SQLite junto con el indicador `active`:
+
+| Estado | Significado | Botones / comandos disponibles |
+|---|---|---|
+| `review` | pendiente de tu revisión; nada instalado | **Descartar** (`discard ID`), **Archivar** (`archive ID`) |
+| `active` | aprobada e instalada en tu agente (`active = 1`) | **Desinstalar** (`uninstall ID`), mejorar, renombrar |
+| `uninstalled` | se quitó del agente; la copia aprobada queda en `library/uninstalled/NOMBRE/` | **Reinstalar** (`reinstall ID`), **Archivar** |
+| `discarded` | la rechazaste; el trabajador no vuelve a procesarla | **Restaurar** (`restore ID`), **Archivar** |
+| `archived` | oculta en «Descartadas y archivadas»; no se reprocesa | **Restaurar** (`restore ID`) |
+
+Nada se borra definitivamente. `uninstall` elimina solo las copias que este workflow instaló y no las reinstala `sync-skills`; si editaste la copia instalada, pide `uninstall ID --force` (o la casilla de la bóveda) y guarda tu edición en `history/`. `reinstall` no reemplaza una skill distinta que ocupe la misma carpeta. Todas las transiciones se ejecutan con el bloqueo del trabajador y, en la bóveda, con las mismas comprobaciones de `Host`, `Origin` y token que el resto de botones. Las skills aprobadas con versiones anteriores se marcan como `active` en la siguiente pasada del trabajador.
+
 Comandos útiles (usa el Python de `.venv`):
 
 ```text
 python -m reel_skill_factory status
 python -m reel_skill_factory retry ID --refresh-draft
 python -m reel_skill_factory retry ID --refresh-draft --feedback "Qué falta o qué corregir"
+python -m reel_skill_factory retry ID --refresh-draft --feedback "Qué corregir" --intent "Para qué quiero la skill"
 python -m reel_skill_factory demo ID
 python -m reel_skill_factory evaluate ID --scenario "Caso concreto..." --expected "Resultado esperado..."
 python -m reel_skill_factory activate ID --name mi-skill
+python -m reel_skill_factory activate ID --overwrite-local
 python -m reel_skill_factory rename ID otro-nombre
+python -m reel_skill_factory discard ID
+python -m reel_skill_factory archive ID
+python -m reel_skill_factory restore ID
+python -m reel_skill_factory uninstall ID [--force]
+python -m reel_skill_factory reinstall ID
 python -m reel_skill_factory sync-skills
 ```
 

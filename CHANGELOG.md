@@ -1,5 +1,12 @@
 # Cambios
 
+## Sin publicar — Fase 0: ordenar la Bóveda
+
+- Versiones de skills aprobadas: mejorar una skill instalada crea `vN+1`, guarda la anterior en `library/history/ID/vN/` y no sobrescribe un `SKILL.md` editado a mano sin `--overwrite-local` o la casilla de la bóveda.
+- Estados de ciclo de vida `review`, `active`, `uninstalled`, `discarded` y `archived`, con indicador `active` en columnas SQLite (migración automática de bases existentes). Nuevos comandos `discard`, `archive`, `restore`, `uninstall [--force]` y `reinstall`, y botones equivalentes en la bóveda.
+- `task_intent`: la línea siguiente al enlace en un `.txt`, el campo de corrección de la bóveda o `retry --intent` llegan al prompt de generación.
+- Bóveda ordenada por fecha, contador de pendientes, contenido real del `SKILL.md` instalado e invocación según el harness configurado.
+
 ## 0.2.1 — 2026-12-03
 
 - Instaladores con modo de preparación sin cuentas ni servicios y prueba real de medios/OCR antes de completar la instalación. CI ejecuta este mismo recorrido en Windows, Ubuntu y macOS Apple Silicon; Mac Intel se rechaza antes de instalar por dependencias incompatibles.

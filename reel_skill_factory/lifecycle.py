@@ -10,21 +10,29 @@ from datetime import datetime, UTC
 from pathlib import Path
 
 from . import harness
+from . import worker as _worker
 from .backends import TrialNotSupported, get_backend
 from .core import Config, WorkflowError, _model_json, run
 from .library import SLUG, approved_dir, draft_dir, write_json, write_text
 from .demo import motion_evidence_ready, read_demo, requires_motion
 from .worker import JOBS_DIR, load_state
 from .fsutil import atomic_write_json, atomic_write_text
+from .installs import (file_sha, local_edits, owned_targets, read_activation, read_manifest, sha as _sha,
+                       version_of)
 
 
 ID = re.compile(r"^[A-Za-z0-9_-]+$")
+APPROVED_FILES = ("SKILL.md", "source.md", "metadata.json")
+
+
 def _job(config: Config, item_id: str) -> tuple[Path, Path]:
     if not ID.fullmatch(item_id):
         raise WorkflowError("ID de video inválido")
     record = load_state().get(item_id)
     if not isinstance(record, dict) or record.get("status") != "draft":
         raise WorkflowError("El video no tiene un borrador local listo")
+    if record.get("lifecycle") in {"discarded", "archived", "uninstalled"}:
+        raise WorkflowError("Esta skill está descartada, archivada o desinstalada; restáurala o reinstálala primero")
     job = JOBS_DIR / item_id
     draft = draft_dir(config, item_id)
     if not (draft / "SKILL.md").is_file():
@@ -34,6 +42,98 @@ def _job(config: Config, item_id: str) -> tuple[Path, Path]:
 
 def _write_json(path: Path, payload: dict) -> None:
     atomic_write_json(path, payload)
+
+
+def archive_version(config: Config, item_id: str, activation: dict, edited: list[Path], *,
+                    label: str | None = None) -> Path:
+    """Copy the approved files (and any hand-edited installs) of the current version to history.
+
+    Idempotent for retries: ``activation.json`` is written last, so a folder that
+    holds this exact record is complete and reused untouched, and a folder
+    without it was cut short before anything else changed and is rewritten.
+    """
+    version = version_of(activation.get("version"))
+    history = config.library_dir / "history" / item_id / (label or f"v{version}")
+    if history.is_symlink():
+        raise WorkflowError(f"El historial {history.name} es un enlace; no se reemplazó")
+    record = history / "activation.json"
+    if record.exists():
+        try:
+            previous = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = None
+        if previous == activation:
+            return history
+        raise WorkflowError(f"El historial {history.name} ya existe; no se reemplazó")
+    approved = Path(activation["approved"]).parent
+    for name in APPROVED_FILES:
+        source = approved / name
+        if source.is_file() and not source.is_symlink():
+            write_text(history / name, source.read_text(encoding="utf-8"))
+    if edited:
+        index = {}
+        for number, path in enumerate(edited):
+            if path.is_file() and not path.is_symlink():
+                copy = history / "local-edits" / f"{number}-SKILL.md"
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(path.read_bytes())  # keep the user's bytes even if not UTF-8
+                index[copy.name] = str(path)
+        write_json(history / "local-edits" / "index.json", index)
+    write_json(record, activation)
+    return history
+
+
+def _promote_version(config: Config, item_id: str, job: Path, *, skill: str, revision: str,
+                     original_name: str, name: str | None, overwrite_local: bool,
+                     details: dict) -> list[Path]:
+    """Replace an approved skill with a reviewed newer draft, keeping the old one in history."""
+    activation = read_activation(job)
+    try:
+        current_name = str(activation["name"])
+        approved_skill = Path(activation["approved"])
+    except (KeyError, TypeError) as exc:
+        raise WorkflowError("No se pudo leer la instalación local de esta skill") from exc
+    targets = owned_targets(activation)
+    if activation.get("revision") == revision:
+        raise WorkflowError("Esta versión ya está instalada; pide un cambio para crear una nueva")
+    if name is not None and name.strip() != current_name:
+        raise WorkflowError("Para cambiar el nombre de una skill instalada usa rename")
+    if (approved_skill != approved_dir(config) / current_name / "SKILL.md" or not approved_skill.is_file()
+            or approved_skill.is_symlink()):
+        raise WorkflowError("La skill aprobada falta en el catálogo privado; reinstálala antes de aprobar otra versión")
+    installed_skill = skill.replace(f"---\nname: {original_name}\n", f"---\nname: {current_name}\n", 1)
+    new_hash = _sha(installed_skill)
+    # A copy already holding the new content comes from an interrupted earlier attempt.
+    edited = local_edits(activation, also_ok=new_hash)
+    if any(path.is_symlink() or path.parent.is_symlink() for path in edited):
+        raise WorkflowError("Destino enlazado no admitido; no se reemplazó")
+    if edited and not overwrite_local:
+        raise WorkflowError("Editaste a mano la skill instalada (" + ", ".join(map(str, edited)) + "). "
+                            "No se reemplazó: confirma con --overwrite-local o la casilla de la bóveda; "
+                            "tu edición se guardará en el historial")
+    if file_sha(approved_skill) not in {activation.get("sha256"), new_hash}:
+        raise WorkflowError("La copia aprobada en el catálogo privado cambió; no se reemplazó")
+    manifest_path, manifest = read_manifest(config.library_dir)
+    version = version_of(activation.get("version")) + 1
+    history = archive_version(config, item_id, activation, edited)
+    approved = approved_skill.parent
+    write_text(approved / "SKILL.md", installed_skill)
+    write_text(approved / "source.md", (draft_dir(config, item_id) / "source.md").read_text(encoding="utf-8"))
+    write_json(approved / "metadata.json", {"item_id": item_id, "slug": current_name, "sha256": new_hash,
+                                            "source_revision": revision, "version": version,
+                                            "approved_at": datetime.now(UTC).isoformat()})
+    for target in targets:
+        write_text(target, installed_skill)
+    manifest.update({str(path): new_hash for path in targets})
+    write_json(manifest_path, manifest)
+    previous = [*(activation.get("previous_versions") or []),
+                {"version": version - 1, "sha256": activation.get("sha256"), "history": str(history),
+                 "local_edits_saved": len(edited)}]
+    _write_json(job / "activation.json", {**activation, **details, "revision": revision, "sha256": new_hash,
+                                          "version": version, "previous_versions": previous})
+    _worker.update_record(item_id, {"version": version, "lifecycle": "active", "active": True,
+                                    "updated_at": datetime.now(UTC).timestamp()})
+    return targets
 
 
 def install_targets(config: Config | None, targets: list[Path] | None = None) -> list[Path]:
@@ -159,8 +259,14 @@ def evaluate(config: Config, item_id: str, scenario: str, expected: str) -> Path
 
 
 def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
-             accept_gaps: bool = False, name: str | None = None) -> list[Path]:
-    """Approve one reviewed private draft and install it for local code agents."""
+             accept_gaps: bool = False, name: str | None = None,
+             overwrite_local: bool = False) -> list[Path]:
+    """Approve one reviewed private draft and install it for local code agents.
+
+    When the skill is already installed, the reviewed draft becomes a new
+    version: the previous one is copied to ``library/history/<id>/v<N>`` and a
+    hand-edited installed ``SKILL.md`` is only replaced with ``overwrite_local``.
+    """
     job, draft = _job(config, item_id)
     skill = (draft / "SKILL.md").read_text(encoding="utf-8")
     revision = hashlib.sha256(skill.encode()).hexdigest()
@@ -181,11 +287,14 @@ def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
     original_name = metadata.get("slug")
     if not isinstance(original_name, str) or not SLUG.fullmatch(original_name) or not skill.startswith(f"---\nname: {original_name}\n"):
         raise WorkflowError("El borrador tiene un nombre de skill inválido")
+    details = {"accepted_gaps": accept_gaps, "review_mode": "manual_trial" if matching else "generated_demo",
+               "motion_evidence": motion_proven}
+    if (job / "activation.json").exists():
+        return _promote_version(config, item_id, job, skill=skill, revision=revision, original_name=original_name,
+                                name=name, overwrite_local=overwrite_local, details=details)
     name = original_name if name is None else name.strip()
     if not SLUG.fullmatch(name) or len(name) > 48:
         raise WorkflowError("Usa un nombre de hasta 48 caracteres: minúsculas, números y guiones")
-    if (job / "activation.json").exists():
-        raise WorkflowError("Esta skill ya está instalada; usa rename para cambiar su nombre")
     installed_skill = skill.replace(f"---\nname: {original_name}\n", f"---\nname: {name}\n", 1)
     installed_revision = hashlib.sha256(installed_skill.encode()).hexdigest()
     approved = approved_dir(config) / name
@@ -200,7 +309,7 @@ def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
     write_text(approved_skill, installed_skill)
     write_text(approved / "source.md", (draft / "source.md").read_text(encoding="utf-8"))
     write_json(approved / "metadata.json", {"item_id": item_id, "slug": name,
-               "sha256": installed_revision, "source_revision": revision,
+               "sha256": installed_revision, "source_revision": revision, "version": 1,
                "approved_at": datetime.now(UTC).isoformat()})
     installed = []
     for root in destinations:
@@ -213,9 +322,9 @@ def activate(config: Config, item_id: str, *, targets: list[Path] | None = None,
     write_json(manifest_path, manifest)
     _write_json(job / "activation.json", {"revision": revision, "approved": str(approved_skill),
                 "name": name, "sha256": installed_revision,
-                "installed": [str(p) for p in installed], "accepted_gaps": accept_gaps,
-                "review_mode": "manual_trial" if matching else "generated_demo",
-                "motion_evidence": motion_proven})
+                "installed": [str(p) for p in installed], "version": 1, **details})
+    _worker.update_record(item_id, {"version": 1, "lifecycle": "active", "active": True,
+                                    "updated_at": datetime.now(UTC).timestamp()})
     return installed
 
 
