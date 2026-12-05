@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reel_skill_factory import lifecycle
+from reel_skill_factory import lifecycle, worker
 from reel_skill_factory.core import Config, WorkflowError
 from reel_skill_factory.library import save_draft
 
@@ -23,6 +23,13 @@ class PrivateLifecycleTests(unittest.TestCase):
         (self.draft / "SKILL.md").write_text(self.skill, encoding="utf-8")
         (self.draft / "source.md").write_text("Source summary", encoding="utf-8")
         (self.draft / "metadata.json").write_text('{"slug":"example"}', encoding="utf-8")
+        # Activation records lifecycle/version in the job state: keep it inside the temp folder.
+        state_dir = self.root / ".local-state"
+        for name, value in (("STATE_DIR", state_dir), ("STATE_PATH", state_dir / "results.sqlite3"),
+                            ("LEGACY_STATE_PATH", state_dir / "results.json"), ("JOBS_DIR", self.root / "jobs")):
+            patcher = patch.object(worker, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_evaluation_is_bound_to_local_skill_hash(self):
         def fake_run(command, **kwargs):

@@ -142,6 +142,62 @@ class VaultServerTests(unittest.TestCase):
             self.wait_idle()
         self.assertEqual(entered, [True])
 
+    def test_lifecycle_actions_require_origin_and_token(self):
+        for action in ("discard", "archive", "restore", "uninstall", "reinstall"):
+            with self.subTest(action=action):
+                body = urlencode({"token": self.app.token, "item_id": "ABC123", "action": action})
+                self.assertEqual(self.request("POST", "/action", body=body).status, 403)
+                self.assertEqual(self.post(action=action, token="wrong").status, 403)
+
+    def test_lifecycle_actions_run_under_worker_lock(self):
+        entered = []
+
+        @contextmanager
+        def tracking_lock(**_kwargs):
+            entered.append(True)
+            yield True
+
+        with patch.object(vault_server, "worker_lock", tracking_lock), \
+             patch.object(vault_server.transitions, "discard", return_value="discarded") as discard, \
+             patch.object(vault_server.transitions, "uninstall", return_value=[]) as uninstall, \
+             patch.object(vault_server.transitions, "reinstall", return_value=[Path("x")]):
+            self.assertEqual(self.post(action="discard").status, 303)
+            self.wait_idle()
+            self.assertIn("descartada", self.app.activity.texts()["ABC123"])
+            self.post(action="uninstall", force="1")
+            self.wait_idle()
+            self.post(action="reinstall")
+            self.wait_idle()
+        discard.assert_called_once_with("ABC123")
+        self.assertTrue(uninstall.call_args.kwargs["force"])
+        self.assertEqual(entered, [True, True, True])
+
+    def test_correction_forwards_intent_and_rejects_oversized_intent(self):
+        self.assertEqual(self.post(action="correct", feedback="Falta el paso visual", intent="x" * 501).status, 400)
+        with patch.object(vault_server, "process_inbox", return_value=(1, 0)) as process:
+            self.assertEqual(self.post(action="correct", feedback="Falta el paso visual",
+                                       intent=" Rediseñar paneles ").status, 303)
+            self.wait_idle()
+            self.assertEqual(process.call_args.args[1].task_intent, "Rediseñar paneles")
+            self.post(action="correct", feedback="Falta el paso visual", intent="")
+            self.wait_idle()
+            self.assertIsNone(process.call_args.args[1].task_intent)
+
+    def test_activate_forwards_overwrite_confirmation(self):
+        with patch.object(vault_server, "activate", return_value=[Path("x")]) as activate:
+            self.post(action="activate", skill_name="mi-skill", overwrite_local="1")
+            self.wait_idle()
+        self.assertTrue(activate.call_args.kwargs["overwrite_local"])
+
+    def test_rename_message_uses_harness_invocation(self):
+        with patch.object(vault_server, "rename_installed", return_value=[Path("x")]), \
+             patch.object(vault_server, "presentation", return_value=("/{name}", "Claude Code")):
+            self.post(action="rename", skill_name="otro-nombre")
+            self.wait_idle()
+        message = self.app.activity.texts()["ABC123"]
+        self.assertIn("/otro-nombre", message)
+        self.assertNotIn("$otro-nombre", message)
+
     def test_concurrent_action_on_same_item_is_rejected(self):
         release = threading.Event()
 

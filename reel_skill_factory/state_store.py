@@ -21,11 +21,73 @@ class StateError(RuntimeError):
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
-    item_id TEXT PRIMARY KEY,
-    record  TEXT NOT NULL,
-    updated REAL NOT NULL DEFAULT (julianday('now'))
+    item_id   TEXT PRIMARY KEY,
+    record    TEXT NOT NULL,
+    updated   REAL NOT NULL DEFAULT (julianday('now')),
+    lifecycle TEXT,
+    active    INTEGER NOT NULL DEFAULT 0
 )
 """
+
+# Columns derived from each record so other tools can query them with plain SQL.
+# The JSON record stays the single source of truth; these mirror two of its keys.
+_DERIVED_COLUMNS = {"lifecycle": "TEXT", "active": "INTEGER NOT NULL DEFAULT 0"}
+LIFECYCLE_STATES = ("review", "active", "discarded", "archived", "uninstalled")
+
+
+def effective_lifecycle(record: dict, *, installed: bool) -> str:
+    """Lifecycle of a record; legacy records without the key derive it from their install."""
+    lifecycle = record.get("lifecycle")
+    if lifecycle in LIFECYCLE_STATES:
+        return str(lifecycle)
+    return "active" if installed else "review"
+
+
+def _derived(record: dict) -> tuple[str | None, int]:
+    lifecycle = record.get("lifecycle")
+    return (lifecycle if lifecycle in LIFECYCLE_STATES else None), (1 if record.get("active") is True else 0)
+
+
+def _upsert(connection: sqlite3.Connection, item_id: str, record: dict) -> None:
+    lifecycle, active = _derived(record)
+    connection.execute(
+        "INSERT INTO jobs(item_id, record, lifecycle, active) VALUES(?, ?, ?, ?) ON CONFLICT(item_id) "
+        "DO UPDATE SET record=excluded.record, lifecycle=excluded.lifecycle, active=excluded.active, "
+        "updated=julianday('now')",
+        (item_id, json.dumps(record, ensure_ascii=False, sort_keys=True), lifecycle, active))
+
+
+def _ensure_columns(connection: sqlite3.Connection) -> None:
+    """Add the derived columns to databases created by older releases.
+
+    The check repeats inside ``BEGIN IMMEDIATE`` so two processes opening the
+    same old database never both run ``ALTER TABLE``; existing rows are
+    backfilled from their JSON record in the same transaction.
+    """
+    def missing() -> list[str]:
+        present = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        return [name for name in _DERIVED_COLUMNS if name not in present]
+
+    if not missing():
+        return
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        columns = missing()
+        for name in columns:
+            connection.execute(f"ALTER TABLE jobs ADD COLUMN {name} {_DERIVED_COLUMNS[name]}")  # noqa: S608 - fixed names
+        if columns:
+            for item_id, record in connection.execute("SELECT item_id, record FROM jobs").fetchall():
+                try:
+                    decoded = json.loads(record)
+                except json.JSONDecodeError:
+                    continue
+                lifecycle, active = _derived(decoded if isinstance(decoded, dict) else {})
+                connection.execute("UPDATE jobs SET lifecycle=?, active=? WHERE item_id=?",
+                                   (lifecycle, active, item_id))
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -43,6 +105,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
                     raise
                 time.sleep(0.05)
         connection.execute(_SCHEMA)
+        _ensure_columns(connection)
         return connection
     except BaseException:
         connection.close()
@@ -89,8 +152,8 @@ def _import_legacy(connection: sqlite3.Connection, source: Path) -> None:
         raise StateError(f"Estado local inválido: {source}")
     for key, value in legacy.items():
         # Preserve newer records if an older release left a partially migrated DB.
-        connection.execute("INSERT OR IGNORE INTO jobs(item_id, record) VALUES (?, ?)",
-                           (key, json.dumps(value, ensure_ascii=False, sort_keys=True)))
+        if connection.execute("SELECT 1 FROM jobs WHERE item_id=?", (key,)).fetchone() is None:
+            _upsert(connection, key, value)
 
 
 def load_state(db_path: Path, legacy_json: Path | None = None) -> dict:
@@ -117,9 +180,7 @@ def save_state(db_path: Path, state: dict) -> None:
                 current = dict(connection.execute("SELECT item_id, record FROM jobs").fetchall())
                 for key, record in encoded.items():
                     if current.get(key) != record:
-                        connection.execute(
-                            "INSERT INTO jobs(item_id, record) VALUES(?, ?) ON CONFLICT(item_id) "
-                            "DO UPDATE SET record=excluded.record, updated=julianday('now')", (key, record))
+                        _upsert(connection, key, state[key])
                 for key in current.keys() - encoded.keys():
                     connection.execute("DELETE FROM jobs WHERE item_id=?", (key,))
                 connection.execute("COMMIT")
@@ -139,10 +200,7 @@ def update_record(db_path: Path, item_id: str, changes: dict) -> dict:
                 row = connection.execute("SELECT record FROM jobs WHERE item_id=?", (item_id,)).fetchone()
                 record = {**(json.loads(row[0]) if row else {}), **changes}
                 record = {key: value for key, value in record.items() if value is not None}
-                connection.execute(
-                    "INSERT INTO jobs(item_id, record) VALUES(?, ?) ON CONFLICT(item_id) "
-                    "DO UPDATE SET record=excluded.record, updated=julianday('now')",
-                    (item_id, json.dumps(record, ensure_ascii=False, sort_keys=True)))
+                _upsert(connection, item_id, record)
                 connection.execute("COMMIT")
             except BaseException:
                 connection.execute("ROLLBACK")
@@ -150,3 +208,15 @@ def update_record(db_path: Path, item_id: str, changes: dict) -> dict:
     except (sqlite3.Error, json.JSONDecodeError) as exc:
         raise StateError(f"No se pudo actualizar {item_id}: {exc}") from exc
     return record
+
+
+def active_items(db_path: Path) -> list[str]:
+    """IDs whose skill is installed and enabled, read from the indexed column."""
+    if not db_path.exists():
+        return []
+    try:
+        with closing(_connect(db_path)) as connection:
+            return [row[0] for row in connection.execute(
+                "SELECT item_id FROM jobs WHERE active=1 ORDER BY item_id").fetchall()]
+    except sqlite3.Error as exc:
+        raise StateError(f"Estado local dañado: {db_path}: {exc}") from exc

@@ -53,6 +53,8 @@ También puedes crear un [video de ejemplo sin datos personales](docs/INSTALL.md
 - **Un borrador necesita tu revisión.** El ejemplo es una prueba acotada; no garantiza que la skill funcione en cualquier proyecto.
 - **Enviar un enlace no equivale a enviar el video.** Puedes usar un archivo de video o un `.txt` con un enlace de Instagram, YouTube o TikTok. Para Threads, utiliza el archivo de video. Los enlaces privados, retirados o bloqueados pueden fallar.
 - **No se aprueba ni publica por ti.** Si la evaluación deja vacíos, la bóveda los muestra antes de que decidas instalar.
+- **Puedes decir para qué quieres la skill.** Escribe la intención en la línea siguiente al enlace del `.txt` o en el campo de corrección de la bóveda.
+- **Mejorar una skill crea una versión nueva.** La anterior queda en el historial y tus ediciones manuales no se sobrescriben sin confirmación. También puedes descartar, archivar, desinstalar o reinstalar desde la bóveda ([estados y comandos](docs/USO-AVANZADO.md#estados)).
 - **La instalación puede necesitar tu intervención.** Debes iniciar sesión, conceder los permisos necesarios y confirmar que Drive sincroniza. Un agente puede ayudarte siguiendo la guía.
 
 ## Guías y detalles

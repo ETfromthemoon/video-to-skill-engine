@@ -16,7 +16,8 @@ from .vault_server import serve
 from .lifecycle import activate, evaluate, rename_installed, sync_approved
 from .harness import HARNESS_NAMES, detect_harnesses, profiles
 from .setup_config import configure
-from .worker import JOBS_DIR, STATE_DIR, load_state
+from .worker import JOBS_DIR, STATE_DIR, load_state, worker_lock
+from . import transitions
 
 
 def _load(path: Path) -> Config:
@@ -48,6 +49,7 @@ def main() -> int:
     retry.add_argument("--refresh-draft", action="store_true",
                        help="regenera un borrador local usando transcripción y frames guardados")
     retry.add_argument("--feedback", help="indica qué corregir al regenerar el borrador")
+    retry.add_argument("--intent", help="para qué quieres la skill; llega al prompt de generación")
     status = sub.add_parser("status", help="muestra resultados y rutas de revisión")
     status.add_argument("item_id", nargs="?")
     catalog = sub.add_parser("export-catalog", help="exporta metadatos privados de la bóveda, solo lectura")
@@ -65,9 +67,20 @@ def main() -> int:
     activation.add_argument("--target", type=Path, action="append", help="carpeta adicional de skills del agente")
     activation.add_argument("--accept-gaps", action="store_true", help="confirmo que revisé los vacíos del evaluador")
     activation.add_argument("--name", help="nombre para invocar la skill: minúsculas y guiones")
+    activation.add_argument("--overwrite-local", action="store_true",
+                            help="reemplaza una skill instalada editada a mano (tu edición queda en el historial)")
     rename = sub.add_parser("rename", help="cambia el nombre de una skill ya instalada por este workflow")
     rename.add_argument("item_id")
     rename.add_argument("name")
+    for command, text in (("discard", "descarta un borrador o análisis; el worker no lo vuelve a procesar"),
+                          ("archive", "archiva un elemento no instalado y lo oculta de la lista principal"),
+                          ("restore", "restaura un elemento descartado o archivado"),
+                          ("reinstall", "vuelve a instalar una skill desinstalada")):
+        sub.add_parser(command, help=text).add_argument("item_id")
+    uninstall = sub.add_parser("uninstall", help="quita la skill de las carpetas del agente y la guarda en privado")
+    uninstall.add_argument("item_id")
+    uninstall.add_argument("--force", action="store_true",
+                           help="desinstala aunque la editaras a mano (tu edición queda en el historial)")
     synchronize = sub.add_parser("sync-skills", help="instala skills aprobadas de la biblioteca privada")
     synchronize.add_argument("--target", type=Path, action="append", help="carpeta de skills del agente")
     sub.add_parser("watch", help="vigila la carpeta mientras este proceso esté abierto")
@@ -94,7 +107,8 @@ def main() -> int:
         if args.serve:
             serve(args.config)
             return 0
-        print(write_vault(load_state(), JOBS_DIR, STATE_DIR))
+        vault_config = load_config(args.config) if args.config.is_file() else None
+        print(write_vault(load_state(), JOBS_DIR, STATE_DIR, config=vault_config))
         return 0
     if args.command == "evaluate":
         print(evaluate(_load(args.config), args.item_id, args.scenario, args.expected))
@@ -104,12 +118,33 @@ def main() -> int:
         print(retry_demo(_load(args.config), args.item_id))
         return 0
     if args.command == "activate":
-        for path in activate(_load(args.config), args.item_id, targets=args.target,
-                             accept_gaps=args.accept_gaps, name=args.name):
+        config = _load(args.config)
+        with worker_lock():
+            paths = activate(config, args.item_id, targets=args.target, accept_gaps=args.accept_gaps,
+                             name=args.name, overwrite_local=args.overwrite_local)
+        for path in paths:
             print(path)
         return 0
     if args.command == "rename":
-        for path in rename_installed(_load(args.config), args.item_id, args.name):
+        config = _load(args.config)
+        with worker_lock():
+            paths = rename_installed(config, args.item_id, args.name)
+        for path in paths:
+            print(path)
+        return 0
+    if args.command in {"discard", "archive", "restore"}:
+        with worker_lock():
+            state = getattr(transitions, args.command)(args.item_id)
+        print(f"{args.item_id}: {transitions.LABELS[state]}")
+        return 0
+    if args.command in {"uninstall", "reinstall"}:
+        config = _load(args.config)
+        with worker_lock():
+            if args.command == "uninstall":
+                paths = transitions.uninstall(config, args.item_id, force=args.force)
+            else:
+                paths = transitions.reinstall(config, args.item_id)
+        for path in paths:
             print(path)
         return 0
     if args.command == "sync-skills":
@@ -125,7 +160,8 @@ def main() -> int:
             parser.error("--refresh-draft usa la transcripción guardada; no acepta --model")
         options = ProcessOptions(target_id=args.item_id, model_override=args.model,
                                  use_saved_transcript=args.use_transcript,
-                                 refresh_draft=args.refresh_draft, feedback=args.feedback)
+                                 refresh_draft=args.refresh_draft, feedback=args.feedback,
+                                 task_intent=args.intent)
         _, failures = process_inbox(args.config, options)
         return 1 if failures else 0
     if args.command == "once":
