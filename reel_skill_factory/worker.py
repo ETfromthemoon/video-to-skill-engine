@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import sys
 import tempfile
@@ -16,7 +17,8 @@ from pathlib import Path
 from . import state_store
 from .core import ROOT, TIMESTAMP, TransientError, WorkflowError, configure_models, generate, load_config, transcribe
 from .fsutil import atomic_write_json, atomic_write_text
-from .library import draft_dir, save_draft
+from .library import draft_dir, save_draft, write_json
+from .classify import classify_skill
 from .demo import create_demo
 from .inputs import InboxItem, clean_task_intent, inbox_files, read_inbox_item, rename_input
 from .visual import inspect_video
@@ -324,6 +326,16 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
     if result["status"] == "skillable":
         draft_path = save_draft(config, item.item_id, item.source, result,
                                 update=options.refresh_draft)
+        try:
+            classify_skill(config, item.item_id, job_dir, task_intent=task_intent)
+        except Exception as exc:
+            metadata_path = draft_path.parent / "metadata.json"
+            if draft_path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
+                    metadata["classification"] = {"status": "error", "error_type": type(exc).__name__,
+                                                  "revision_sha256": hashlib.sha256(draft_path.read_bytes()).hexdigest()}
+                    write_json(metadata_path, metadata)
     _save_current(job_dir, transcript, result, chosen_model)
     record = {"status": result["status"], "source": item.source, "filename": item.filename,
               "job_dir": str(job_dir), "model": chosen_model,

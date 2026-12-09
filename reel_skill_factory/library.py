@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -44,6 +45,13 @@ def save_draft(config: Config, item_id: str, source: str, result: dict, *, updat
         raise WorkflowError("Ya existe un borrador distinto para este video; usa retry --refresh-draft")
     write_text(skill_path, skill)
     write_text(location / "source.md", source_text)
-    write_json(location / "metadata.json", {"item_id": item_id, "slug": slug,
-               "title": result["title"], "sha256": hashlib.sha256(skill.encode()).hexdigest()})
+    revision = hashlib.sha256(skill.encode()).hexdigest()
+    metadata_path = location / "metadata.json"
+    previous = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
+    metadata = {"item_id": item_id, "slug": slug, "title": result["title"], "sha256": revision}
+    classification = previous.get("classification") if isinstance(previous, dict) else None
+    if isinstance(classification, dict) and (classification.get("source") == "manual"
+                                              or classification.get("revision_sha256") == revision):
+        metadata["classification"] = classification
+    write_json(metadata_path, metadata)
     return skill_path

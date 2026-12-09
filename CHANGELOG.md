@@ -1,5 +1,10 @@
 # Cambios
 
+## Sin publicar — A1: clasificación automática
+
+- Taxonomía cerrada de cuatro áreas y bandeja, clasificación por revisión y categoría manual protegida.
+- Clasificación tolerante a fallos al crear borradores; comandos `classify` y `set-category`, tarjeta de la Bóveda y exportación opcional del catálogo v2.
+
 ## Sin publicar — Fase 0: ordenar la Bóveda
 
 - Versiones de skills aprobadas: mejorar una skill instalada crea `vN+1`, guarda la anterior en `library/history/ID/vN/` y no sobrescribe un `SKILL.md` editado a mano sin `--overwrite-local` o la casilla de la bóveda.
