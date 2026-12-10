@@ -19,7 +19,23 @@ python -B -m reel_skill_factory plugins move ID_VIDEO crececonia-web
 
 La primera versión es `1.0.0`; un miembro nuevo o una fusión incrementa la menor, y una corrección sin cambio de miembros incrementa el parche. La retirada de miembros por mover/descartar también incrementa la menor; `--major` reserva el salto mayor a una decisión humana. Las versiones anteriores quedan en `history/vX.Y.Z/`. Si una aprobación se interrumpe, repítela con el mismo hash. Los originales permanecen disponibles para separar una fusión rechazada.
 
-La instalación de A2 sólo está expuesta como API `plugins.install_plugin(config, plugin_id, *, codex_marketplace, codex_config, claude_marketplace_root, overwrite_local=False)`. Los tres destinos son obligatorios. Las raíces locales reciben copias aprobadas y `.claude-plugin/marketplace.json`; el TOML indicado recibe `[plugins."<id>@crececonia"]` con `enabled = true`. No hay descubrimiento de carpetas personales, comando de registro ni instalación automática. Si se editó un archivo o una entrada gestionada, la API rechaza el reemplazo salvo `overwrite_local=True` y conserva sus bytes en `history/local-edits/`. Estos formatos locales sólo se han comprobado con dobles y directorios temporales, sin validar un marketplace real.
+La instalación local se ejecuta con rutas obligatorias y bajo `worker_lock`:
+
+```sh
+python -m reel_skill_factory plugins install <id> --codex-home <home> --codex-config <config.toml> --claude-marketplace <raíz> [--codex-marketplace-name sergio-local] [--overwrite-local]
+```
+
+La API equivalente es `plugins.install_plugin(config, plugin_id, *, codex_home, codex_marketplace_name="sergio-local", codex_config, claude_marketplace_root, overwrite_local=False)`. Devuelve las carpetas de los plugins, los dos manifiestos de marketplace y el TOML; la CLI imprime esas rutas en JSON (`paths`). Codex recibe `<home>/.agents/plugins/marketplace.json`, con fuentes locales `./.codex/plugins/<id>` relativas a HOME, política `AVAILABLE`/`ON_INSTALL` y categoría `Productivity`. Sus archivos van en `<home>/.codex/plugins/<id>` y el TOML recibe `[plugins."<id>@sergio-local"]` (o el nombre explícito) con `enabled = true`. Un marketplace existente debe tener ese mismo nombre; se conservan `interface`, otros campos y plugins ajenos. Claude conserva `<raíz>/.claude-plugin/marketplace.json`, nombre `crececonia` y fuentes `./<id>`.
+
+No se descubren rutas personales ni se ejecutan agentes. Después debes ejecutar manualmente:
+
+```sh
+claude plugin marketplace add <raíz>
+claude plugin install <id>@crececonia
+codex plugin add <id>@sergio-local
+```
+
+El primer comando se necesita una vez por marketplace. Si elegiste otro nombre de marketplace Codex, úsalo también en el último comando. Las instalaciones manuales cuyos archivos y entradas coinciden con lo aprobado se adoptan en `installed-plugins.json`. Las diferencias ajenas se rechazan salvo `--overwrite-local`, que conserva los bytes en `history/local-edits/`. Se mantienen hashes y registros pendientes para reintentos; los registros de destinos antiguos se conservan sin bloquear destinos nuevos. Las pruebas usan exclusivamente directorios temporales; no registran marketplaces reales.
 
 ## Clasificar skills privadas
 

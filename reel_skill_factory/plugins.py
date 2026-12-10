@@ -491,10 +491,11 @@ def move(config: Config, item_id: str, category: str) -> dict[str, dict | None]:
     return {key: propose(config, key) for key in sorted(affected - {"bandeja"})}
 
 
-def install_plugin(config: Config, plugin_id: str, *, codex_marketplace: Path, codex_config: Path,
+def install_plugin(config: Config, plugin_id: str, *, codex_home: Path,
+                   codex_marketplace_name: str = "sergio-local", codex_config: Path,
                    claude_marketplace_root: Path, overwrite_local: bool = False) -> list[Path]:
     """Explicit, injected destinations only; see plugin_installs for ownership checks."""
     from .plugin_installs import install_plugin as install
 
-    return install(config, plugin_id, codex_marketplace=codex_marketplace, codex_config=codex_config,
+    return install(config, plugin_id, codex_home=codex_home, codex_marketplace_name=codex_marketplace_name, codex_config=codex_config,
                    claude_marketplace_root=claude_marketplace_root, overwrite_local=overwrite_local)

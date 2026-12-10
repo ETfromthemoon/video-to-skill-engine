@@ -69,6 +69,13 @@ def main() -> int:
     plugins_parser = sub.add_parser("plugins", help="revisa propuestas de plugins de marca")
     plugin_sub = plugins_parser.add_subparsers(dest="plugin_command", required=True)
     plugin_sub.add_parser("list", help="lista plugins y propuestas pendientes")
+    installation = plugin_sub.add_parser("install", help="copia un plugin aprobado a destinos explícitos")
+    installation.add_argument("plugin")
+    installation.add_argument("--codex-home", type=Path, required=True)
+    installation.add_argument("--codex-config", type=Path, required=True)
+    installation.add_argument("--claude-marketplace", type=Path, required=True)
+    installation.add_argument("--codex-marketplace-name", default="sergio-local")
+    installation.add_argument("--overwrite-local", action="store_true")
     proposal = plugin_sub.add_parser("propose", help="acumula una propuesta por categoría")
     proposal.add_argument("plugin", nargs="?")
     proposal.add_argument("--all", action="store_true")
@@ -128,6 +135,11 @@ def main() -> int:
             plugin_result: object
             if args.plugin_command == "list":
                 plugin_result = plugins.list_plugins(config)
+            elif args.plugin_command == "install":
+                paths = plugins.install_plugin(config, args.plugin, codex_home=args.codex_home,
+                    codex_marketplace_name=args.codex_marketplace_name, codex_config=args.codex_config,
+                    claude_marketplace_root=args.claude_marketplace, overwrite_local=args.overwrite_local)
+                plugin_result = {"paths": [str(path) for path in paths]}
             elif args.plugin_command == "propose":
                 plugin_ids = sorted(categories() - {"bandeja"}) if args.all else [args.plugin]
                 proposals = [plugins.propose(config, plugin_id, major=args.major) for plugin_id in plugin_ids]

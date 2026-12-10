@@ -1,5 +1,11 @@
 # Cambios
 
+## Sin publicar — instalación de marketplaces
+
+- Marketplace nativo Codex `sergio-local` bajo HOME, separado del formato Claude `crececonia`; preservación de entradas ajenas y configuración.
+- CLI `plugins install` con tres rutas obligatorias, bloqueo del trabajador y salida JSON.
+- Adopción de instalaciones manuales idénticas, conservando protección de ediciones, respaldos y reintentos.
+
 ## Sin publicar — fusión conservadora
 
 - Umbral de fusión 0.85 y compatibilidad obligatoria con la semilla, sin encadenamiento por otros miembros; selección por mayor puntuación con la semilla también en correcciones.
