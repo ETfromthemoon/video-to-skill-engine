@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -262,6 +264,10 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
                     return
             self.send_error(404)
 
+        def health(self) -> None:
+            body = json.dumps({"app": "reel-skill-factory-vault", "pid": os.getpid(), "port": app.port})
+            self._send(200, body.encode("utf-8"), "application/json")
+
         def page(self) -> None:
             invocation, label = presentation(app.config)
             error = app.config_error
@@ -350,6 +356,7 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             self._send(303, b"", "text/plain", {"Location": "/"})
 
     ROUTES: list[tuple[re.Pattern[str], Callable[..., None]]] = [
+        (re.compile(r"/health"), Handler.health),
         (re.compile(r"/"), Handler.page),
         (re.compile(r"/motion/([A-Za-z0-9_-]+)/([0-2])"), Handler.motion),
         (re.compile(r"/demo/([A-Za-z0-9_-]+)"), Handler.demo),
@@ -358,9 +365,20 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """Prevent multiple vault processes from sharing a listening port on Windows."""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def make_server(config_path: Path, port: int = DEFAULT_PORT) -> tuple[ThreadingHTTPServer, VaultApp]:
     app = VaultApp(config_path, port)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
+    server = ExclusiveThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
     if port == 0:  # tests: bind an ephemeral port, then accept its real Host header
         app.port = server.server_address[1]
         server.RequestHandlerClass = make_handler(app)

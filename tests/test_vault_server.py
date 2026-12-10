@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import tempfile
 import threading
 import time
@@ -77,9 +78,30 @@ class VaultServerTests(unittest.TestCase):
     def test_get_rejects_foreign_host_header(self):
         self.assertEqual(self.request("GET", "/").status, 200)
         self.assertEqual(self.request("GET", "/", host=f"localhost:{self.port}").status, 200)
-        for path in ("/", "/frame/ABC123", "/demo/ABC123", "/motion/ABC123/0"):
+        for path in ("/", "/health", "/frame/ABC123", "/demo/ABC123", "/motion/ABC123/0"):
             with self.subTest(path=path):
                 self.assertEqual(self.request("GET", path, host=f"attacker.test:{self.port}").status, 403)
+
+    def test_second_server_cannot_bind_same_port(self):
+        with self.assertRaises(OSError):
+            second, _ = vault_server.make_server(self.config_path, port=self.port)
+            second.server_close()
+
+    def test_health_returns_identity_without_rendering_vault(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(connection.close)
+        with patch.object(vault_server, "render_vault") as render, \
+             patch.object(vault_server, "load_state") as load:
+            connection.request("GET", "/health")
+            response = connection.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "application/json")
+            self.assertEqual(json.loads(body), {
+                "app": "reel-skill-factory-vault", "pid": os.getpid(), "port": self.port,
+            })
+            render.assert_not_called()
+            load.assert_not_called()
 
     def test_page_sends_security_headers(self):
         response = self.request("GET", "/")
