@@ -182,9 +182,12 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
         pending += 1 if needs_user else 0
         description = result.get("description") or record.get("error") or "En proceso o pendiente de revisión."
         draft_name = result.get("slug", "")
+        classification = {}
         if draft_path and Path(draft_path).is_file():
             with contextlib.suppress(OSError, ValueError):
-                draft_name = json.loads((Path(draft_path).parent / "metadata.json").read_text(encoding="utf-8")).get("slug", draft_name)
+                draft_metadata = json.loads((Path(draft_path).parent / "metadata.json").read_text(encoding="utf-8"))
+                draft_name = draft_metadata.get("slug", draft_name)
+                classification = _dict(draft_metadata.get("classification"))
         installed_name = activation.get("name") or Path(activation.get("approved", "")).parent.name
         skill_name = installed_name if activated else draft_name
         if not isinstance(skill_name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", skill_name):
@@ -198,6 +201,10 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                      f'<code>{_text(invocation.replace("{name}", skill_name))}</code></p>')
         if record.get("task_intent"):
             link += f'<p class="meta"><strong>Intención:</strong> {_text(record["task_intent"])}</p>'
+        if classification.get("category"):
+            confidence = classification.get("confidence")
+            confidence_text = f" · confianza {confidence:.0%}" if isinstance(confidence, (int, float)) else ""
+            link += f'<p class="meta"><strong>Categoría:</strong> {_text(classification["category"] + confidence_text)}</p>'
         activity_text = (activity or {}).get(item_id)
         if activity_text:
             link += f'<p class="meta">{_text(activity_text)}</p>'

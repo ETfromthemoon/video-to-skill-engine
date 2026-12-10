@@ -1,0 +1,10 @@
+{
+  "min_confidence": 0.7,
+  "categories": [
+    {"id": "crececonia-diseno", "label": "Diseño", "description": "Interfaces, UI, movimiento y UX."},
+    {"id": "crececonia-guiones", "label": "Guiones", "description": "Guiones, ganchos y retención de vídeo corto."},
+    {"id": "crececonia-web", "label": "Web", "description": "Lanzar y convertir sitios web."},
+    {"id": "crececonia-perfiles", "label": "Perfiles", "description": "Perfiles y copy de redes."},
+    {"id": "bandeja", "label": "Bandeja", "description": "No clasificable con confianza."}
+  ]
+}

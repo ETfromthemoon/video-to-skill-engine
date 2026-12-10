@@ -1,5 +1,19 @@
 # Uso avanzado y mantenimiento
 
+## Clasificar skills privadas
+
+Con el checkout como directorio actual y la configuración local cargada:
+
+```powershell
+python -B -m reel_skill_factory classify ID
+python -B -m reel_skill_factory classify --all
+python -B -m reel_skill_factory classify --all --apply
+python -B -m reel_skill_factory set-category ID crececonia-diseno
+python -B -m reel_skill_factory export-catalog --schema-version 2 --json
+```
+
+`classify ID` actualiza la clasificación del borrador; `--dry-run` solo propone. `classify --all` propone por defecto y `--apply` guarda solo `metadata.json` de borradores y aprobadas sin clasificación vigente. `set-category` fija una categoría manual de la taxonomía (`crececonia-diseno`, `crececonia-guiones`, `crececonia-web`, `crececonia-perfiles` o `bandeja`); el modelo no la sobrescribe.
+
 [Volver al inicio](../README.md) · [Instalación paso a paso](INSTALL.md)
 
 Esta referencia es opcional. Para usar el flujo cotidiano basta con enviar un video y revisar su tarjeta en la bóveda.

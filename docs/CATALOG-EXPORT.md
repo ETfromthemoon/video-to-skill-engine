@@ -1,5 +1,7 @@
 # Catálogo privado para integraciones locales
 
+`export-catalog --schema-version 2 --json` añade `classification` a cada entrada y cambia `schema_version` a `2`. El valor es el bloque de `metadata.json` del borrador o, si falta, de la copia aprobada; es `null` cuando ninguno está disponible. Incluye `category`, `confidence`, `use_when`, `techniques`, `overlaps`, `revision_sha256`, `classified_at` y `source`; un fallo puede usar `{status: "error", error_type, revision_sha256}`. El consumidor debe comparar el hash con `revision_sha256` del borrador o `approval.revision_sha256` de la copia aprobada para detectar una clasificación anterior. Sin esta opción, la versión 1 conserva exactamente su salida anterior.
+
 Desde el checkout instalado (con su Python del entorno virtual):
 
 ```powershell

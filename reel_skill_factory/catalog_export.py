@@ -127,7 +127,7 @@ def _entry(source_id: str, record: dict, state_dir: Path, library: Path) -> dict
     }
 
 
-def export_catalog(root: Path, config_path: Path) -> dict:
+def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) -> dict:
     """Return private metadata; never migrate state, invoke models or write artifacts."""
     try:
         config = _object(config_path) if config_path.exists() else {}
@@ -136,7 +136,21 @@ def export_catalog(root: Path, config_path: Path) -> dict:
             raise ValueError("library_dir must be absolute")
         state_dir = root / ".local-state"
         state = _state(state_dir)
+        if schema_version not in (1, 2):
+            raise ValueError("Unsupported schema version")
         entries = [_entry(key, record, state_dir, library) for key, record in sorted(state.items())]
-        return {"schema_version": 1, "entries": entries}
+        if schema_version == 2:
+            for entry in entries:
+                classification = None
+                for skill in (entry["paths"]["skill"], entry["paths"]["approved_skill"]):
+                    if not skill or classification is not None:
+                        continue
+                    metadata_path = Path(skill).parent / "metadata.json"
+                    if metadata_path.is_file():
+                        metadata = _artifact(metadata_path, entry["warnings"])
+                        value = metadata.get("classification")
+                        classification = value if isinstance(value, dict) else None
+                entry["classification"] = classification
+        return {"schema_version": schema_version, "entries": entries}
     except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         raise WorkflowError(f"No se pudo exportar el catálogo privado: {exc}") from exc

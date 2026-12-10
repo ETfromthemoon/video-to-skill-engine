@@ -147,3 +147,22 @@ class CatalogExportTests(unittest.TestCase):
             self.assertEqual(cli.main(), 0)
         self.assertEqual(json.loads(output.getvalue())["schema_version"], 1)
         models.assert_not_called()
+
+    def test_v1_bytes_unchanged_and_v2_adds_classification(self):
+        from reel_skill_factory import __main__ as cli
+        def run(*args):
+            output = io.StringIO()
+            with patch.object(cli, "ROOT", self.root), patch("sys.argv", ["engine", "--config", str(self.config),
+                                                              "export-catalog", *args]), contextlib.redirect_stdout(output):
+                self.assertEqual(cli.main(), 0)
+            return output.getvalue().encode()
+        baseline = run()
+        self.write(self.skill.parent / "metadata.json", {"classification": {"category": "crececonia-web",
+                   "confidence": .9, "revision_sha256": hashlib.sha256(self.skill.read_bytes()).hexdigest()}})
+        self.assertEqual(run(), baseline)
+        self.assertEqual(run("--schema-version", "1"), baseline)
+        upgraded = json.loads(run("--schema-version", "2"))
+        self.assertEqual(upgraded["schema_version"], 2)
+        self.assertEqual(upgraded["entries"][0]["classification"]["category"], "crececonia-web")
+        self.assertEqual({k: v for k, v in upgraded["entries"][0].items() if k != "classification"},
+                         json.loads(baseline)["entries"][0])

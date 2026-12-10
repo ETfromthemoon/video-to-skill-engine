@@ -1,5 +1,7 @@
 # Arquitectura del workflow
 
+La clasificación automática usa `classify.py` y la taxonomía cerrada de `prompts/taxonomy.json`. Se ejecuta tras guardar el borrador y persiste en su `metadata.json` con el SHA-256 de `SKILL.md`. Baja confianza o categoría desconocida termina en `bandeja`; un fallo deja el borrador disponible y registra un bloque de error. Una categoría manual prevalece sobre el modelo, incluso tras cambiar el texto. `classify --all` permite completar borradores y copias aprobadas; su modo predeterminado solo presenta propuestas.
+
 El repositorio distribuye el programa, no los resultados personales. El trabajador Python lee una carpeta sincronizada con Drive y guarda los borradores en una biblioteca privada fuera del checkout. La bóveda HTTP solo escucha en `127.0.0.1:8766` y rechaza cualquier cabecera `Host` distinta (protección contra DNS rebinding). El estado se guarda en un SQLite local (`.local-state/results.sqlite3`); no hay servidor remoto ni requisito de GitHub.
 
 ```text

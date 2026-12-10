@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -17,6 +18,7 @@ from .lifecycle import activate, evaluate, rename_installed, sync_approved
 from .harness import HARNESS_NAMES, detect_harnesses, profiles
 from .setup_config import configure
 from .worker import JOBS_DIR, STATE_DIR, load_state, worker_lock
+from .catalog_export import _state as read_catalog_state
 from . import transitions
 
 
@@ -54,6 +56,16 @@ def main() -> int:
     status.add_argument("item_id", nargs="?")
     catalog = sub.add_parser("export-catalog", help="exporta metadatos privados de la bóveda, solo lectura")
     catalog.add_argument("--json", action="store_true", help="JSON estructurado (formato predeterminado)")
+    catalog.add_argument("--schema-version", type=int, choices=(1, 2), default=1)
+    classify = sub.add_parser("classify", help="clasifica skills privadas")
+    classify.add_argument("item_id", nargs="?")
+    classify.add_argument("--all", action="store_true", help="incluye borradores y aprobadas sin clasificación vigente")
+    classify_mode = classify.add_mutually_exclusive_group()
+    classify_mode.add_argument("--dry-run", action="store_true", help="propone sin escribir (predeterminado para --all)")
+    classify_mode.add_argument("--apply", action="store_true", help="escribe solo metadata.json")
+    manual = sub.add_parser("set-category", help="fija manualmente una categoría")
+    manual.add_argument("item_id")
+    manual.add_argument("category")
     vault = sub.add_parser("vault", help="actualiza o abre la bóveda local")
     vault.add_argument("--serve", action="store_true", help="bóveda interactiva en 127.0.0.1:8766")
     evaluation = sub.add_parser("evaluate", help="prueba un borrador en un directorio temporal")
@@ -87,7 +99,63 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "export-catalog":
         from .catalog_export import export_catalog
-        print(json.dumps(export_catalog(ROOT, args.config), ensure_ascii=True, sort_keys=True))
+        print(json.dumps(export_catalog(ROOT, args.config, schema_version=args.schema_version), ensure_ascii=True, sort_keys=True))
+        return 0
+    if args.command == "set-category":
+        from .classify import set_category
+        config = _load(args.config)
+        with worker_lock():
+            result = set_category(config, args.item_id, args.category)
+        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+        return 0
+    if args.command == "classify":
+        from .classify import classify_path, classify_skill, current
+        from .library import draft_dir
+        if args.all == bool(args.item_id):
+            parser.error("indica ID o --all")
+        config = _load(args.config)
+        with worker_lock():
+            state = read_catalog_state(ROOT / ".local-state")
+            if args.all:
+                candidates = []
+                for item_id, record in sorted(state.items()):
+                    if not isinstance(record, dict):
+                        continue
+                    skill = draft_dir(config, item_id) / "SKILL.md"
+                    if skill.is_file():
+                        candidates.append((item_id, skill, record))
+                approved_root = config.library_dir / "approved"
+                if approved_root.is_dir():
+                    for skill in sorted(approved_root.glob("*/SKILL.md")):
+                        metadata_path = skill.parent / "metadata.json"
+                        if not metadata_path.is_file():
+                            continue
+                        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                        item_id = metadata.get("item_id")
+                        if isinstance(item_id, str):
+                            candidates.append((item_id, skill, state.get(item_id, {})))
+                existing: dict[str, list[dict]] = {}
+                for item_id, skill, _ in candidates:
+                    metadata = json.loads((skill.parent / "metadata.json").read_text(encoding="utf-8"))
+                    classification = metadata.get("classification")
+                    if isinstance(classification, dict) and classification.get("category"):
+                        existing.setdefault(classification["category"], []).append({
+                            "item_id": item_id, "title": metadata.get("title"), "slug": metadata.get("slug")})
+                proposals = []
+                for item_id, skill, record in candidates:
+                    metadata = json.loads((skill.parent / "metadata.json").read_text(encoding="utf-8"))
+                    revision = hashlib.sha256(skill.read_bytes()).hexdigest()
+                    if current(metadata, revision):
+                        continue
+                    proposed = classify_path(skill, task_intent=record.get("task_intent"),
+                                             existing=existing, apply=args.apply)
+                    proposals.append({"item_id": item_id, "path": str(skill), "classification": proposed})
+                print(json.dumps(proposals, ensure_ascii=True, sort_keys=True))
+            else:
+                record = state.get(args.item_id, {})
+                result = classify_skill(config, args.item_id, task_intent=record.get("task_intent"),
+                                        apply=not args.dry_run, force=True)
+                print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         return 0
     if args.command == "doctor":
         return diagnose(args.config, preinstall=args.preinstall, sample_url=args.url)
