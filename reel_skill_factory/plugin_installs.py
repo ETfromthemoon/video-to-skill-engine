@@ -1,7 +1,8 @@
 """Explicit local plugin copies; never discovers or registers system marketplaces.
 
 Callers hold ``worker_lock``. Each destination is supplied by the caller. Local
-marketplace roots contain .claude-plugin/marketplace.json and plugin folders;
+Codex HOME contains .agents/plugins/marketplace.json and .codex/plugins;
+Claude roots contain .claude-plugin/marketplace.json and plugin folders;
 the supplied Codex TOML only receives the plugin's enabled setting. This module
 does not invoke either agent, a marketplace command, or any network service.
 """
@@ -81,24 +82,30 @@ def _approved(config: Config, plugin_id: str) -> dict[str, bytes]:
     return files
 
 
-def _marketplace(path: Path, plugin_id: str, version: str) -> tuple[dict, dict | None, dict]:
+def _marketplace(path: Path, plugin_id: str, version: str, codex_name: str | None = None) -> tuple[dict, dict | None, dict]:
     manifest = _json(path)
-    if not manifest:
-        manifest = {"name": "crececonia", "owner": {"name": "CrececonIA"}, "plugins": []}
+    if not path.exists():
+        manifest = {"name": codex_name, "plugins": []} if codex_name else {"name": "crececonia", "owner": {"name": "CrececonIA"}, "plugins": []}
     entries = manifest.get("plugins")
-    if (manifest.get("name") != "crececonia" or not isinstance(entries, list)
+    if (manifest.get("name") != (codex_name or "crececonia") or not isinstance(entries, list)
             or any(not isinstance(entry, dict) or not isinstance(entry.get("name"), str) for entry in entries)
             or len({entry["name"] for entry in entries}) != len(entries)):
         raise WorkflowError("El marketplace local es ajeno o tiene entradas inválidas")
     previous = next((entry for entry in entries if entry["name"] == plugin_id), None)
-    entry = {"name": plugin_id, "version": version, "source": f"./{plugin_id}"}
+    entry: dict = {"name": plugin_id, "version": version, "source": f"./{plugin_id}"}
+    if codex_name:
+        entry = {"name": plugin_id, "source": {"source": "local", "path": f"./.codex/plugins/{plugin_id}"},
+                 "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"}
+        if previous and previous.get("source") == entry["source"]:
+            # Category and policy are user presentation choices; keep them when the source matches.
+            entry.update({key: previous[key] for key in ("policy", "category") if key in previous})
     return {**manifest, "plugins": [x for x in entries if x["name"] != plugin_id] + [entry]}, previous, entry
 
 
-def _codex_settings(path: Path, plugin_id: str) -> tuple[bytes, dict | None]:
+def _codex_settings(path: Path, plugin_id: str, marketplace_name: str) -> tuple[bytes, dict | None]:
     _safe(path)
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    key = f"{plugin_id}@crececonia"
+    key = f"{plugin_id}@{marketplace_name}"
     try:
         data = tomllib.loads(text)
         plugins = data.get("plugins", {})
@@ -153,7 +160,8 @@ def _edited(current: object, record: dict, field: str, key: str) -> bool:
     return all(current != record.get(name, {}).get(key) for name in (field, f"pending_{field}"))
 
 
-def install_plugin(config: Config, plugin_id: str, *, codex_marketplace: Path, codex_config: Path,
+def install_plugin(config: Config, plugin_id: str, *, codex_home: Path,
+                   codex_marketplace_name: str = "sergio-local", codex_config: Path,
                    claude_marketplace_root: Path, overwrite_local: bool = False) -> list[Path]:
     """Copy one approved plugin to two supplied local roots, guarding manual edits.
 
@@ -163,29 +171,34 @@ def install_plugin(config: Config, plugin_id: str, *, codex_marketplace: Path, c
     operation's own files as user changes. Explicit overwrites preserve bytes
     beneath the private plugin's history/local-edits/ before changing anything.
     """
+    if not SLUG.fullmatch(codex_marketplace_name):
+        raise WorkflowError("Nombre de marketplace Codex inválido")
     files = _approved(config, plugin_id)
-    roots = [Path(codex_marketplace).absolute(), Path(claude_marketplace_root).absolute()]
+    roots = [Path(codex_home).absolute(), Path(claude_marketplace_root).absolute()]
     settings = Path(codex_config).absolute()
     for path in [*roots, settings]:
         _safe(path)
     roots = [path.resolve() for path in roots]
     settings = settings.resolve()
     library = config.library_dir.resolve()
-    for path in [*roots, settings]:
+    destinations = [roots[0] / ".codex/plugins" / plugin_id, roots[1] / plugin_id]
+    marketplace_paths = [roots[0] / ".agents/plugins/marketplace.json",
+                         roots[1] / ".claude-plugin/marketplace.json"]
+    managed_paths = [*destinations, *marketplace_paths]
+    for path in [*managed_paths, settings]:
+        _safe(path)
         if path.is_relative_to(library) or library.is_relative_to(path):
             raise WorkflowError("Los destinos deben estar fuera de la biblioteca privada")
-    managed_paths = [path for root in roots
-                     for path in (root / plugin_id, root / ".claude-plugin" / "marketplace.json")]
-    if (roots[0].is_relative_to(roots[1]) or roots[1].is_relative_to(roots[0])
+    if (any(left.is_relative_to(right) or right.is_relative_to(left)
+            for number, left in enumerate(managed_paths) for right in managed_paths[number + 1:])
             or any(settings.is_relative_to(path) or path.is_relative_to(settings) for path in managed_paths)):
         raise WorkflowError("Los destinos de instalación no pueden solaparse")
     registry_path = config.library_dir / "installed-plugins.json"
     registry = _json(registry_path)
     record = _registry_record(registry, plugin_id)
-    planned = {root / plugin_id / name: value for root in roots for name, value in files.items()}
+    planned = {destination / name: value for destination in destinations for name, value in files.items()}
     existing: set[Path] = set()
-    for root in roots:
-        destination = root / plugin_id
+    for destination in destinations:
         _safe(destination)
         if destination.exists() and not destination.is_dir():
             raise WorkflowError(f"El destino del plugin no es una carpeta: {destination}")
@@ -199,20 +212,21 @@ def install_plugin(config: Config, plugin_id: str, *, codex_marketplace: Path, c
         _safe(path)
         if path.exists() and not path.is_file():
             raise WorkflowError(f"Un archivo del plugin está ocupado por una carpeta: {path}")
-        if path.is_file() and _edited(_sha(path.read_bytes()), record, "files", str(path)):
+        if (path.is_file() and path.read_bytes() != planned.get(path)
+                and _edited(_sha(path.read_bytes()), record, "files", str(path))):
             edited.append(path)
     version = json.loads(files["plugin.lock.json"])["version"]
     manifests = {}
     registrations = {}
-    for root in roots:
-        path = root / ".claude-plugin" / "marketplace.json"
-        manifest, previous, entry = _marketplace(path, plugin_id, version)
+    for number, path in enumerate(marketplace_paths):
+        manifest, previous, entry = _marketplace(path, plugin_id, version,
+                                                 codex_marketplace_name if number == 0 else None)
         manifests[path] = manifest
         registrations[str(path)] = entry
-        if _edited(previous, record, "registrations", str(path)):
+        if previous != entry and _edited(previous, record, "registrations", str(path)):
             edited.append(path)
-    settings_bytes, previous_settings = _codex_settings(settings, plugin_id)
-    if _edited(previous_settings, record, "configs", str(settings)):
+    settings_bytes, previous_settings = _codex_settings(settings, plugin_id, codex_marketplace_name)
+    if previous_settings != {"enabled": True} and _edited(previous_settings, record, "configs", str(settings)):
         edited.append(settings)
     if edited and not overwrite_local:
         raise WorkflowError("Hay archivos o entradas locales modificados o ajenos; usa --overwrite-local "
@@ -245,4 +259,4 @@ def install_plugin(config: Config, plugin_id: str, *, codex_marketplace: Path, c
         "registrations": {**record.get("registrations", {}), **registrations},
         "configs": {**record.get("configs", {}), **configs}}
     atomic_write_json(registry_path, registry)
-    return [root / plugin_id for root in roots]
+    return [*destinations, *marketplace_paths, settings]

@@ -47,11 +47,11 @@ class PluginInstallTests(unittest.TestCase):
             "index_sha256": hashlib.sha256(index.encode()).hexdigest()}))
 
     def install(self, **kwargs):
-        return install_plugin(self.config, PLUGIN, codex_marketplace=self.codex, codex_config=self.settings,
+        return install_plugin(self.config, PLUGIN, codex_home=self.codex, codex_config=self.settings,
                               claude_marketplace_root=self.claude, **kwargs)
 
     def member(self, root):
-        return root / PLUGIN / "skills" / "example" / "SKILL.md"
+        return (root / ".codex/plugins" if root == self.codex else root) / PLUGIN / "skills" / "example" / "SKILL.md"
 
     def test_explicit_destinations_required(self):
         with self.assertRaises(TypeError):
@@ -62,22 +62,19 @@ class PluginInstallTests(unittest.TestCase):
         self.write(self.source / "proposal" / "SKILL.md", "pending")
         self.write(self.source / "history" / "v0.1.0" / "SKILL.md", "old")
         self.install()
-        for root in (self.codex, self.claude):
+        for root in (self.codex / ".codex/plugins", self.claude):
             self.assertEqual(self.member(root).read_bytes(), self.member(self.config.library_dir / "plugins").read_bytes())
             self.assertFalse((root / PLUGIN / "proposal").exists())
             self.assertFalse((root / PLUGIN / "history").exists())
-            manifest = json.loads((root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["name"], "crececonia")
-            self.assertEqual(manifest["plugins"], [{"name": PLUGIN, "version": "1.0.0", "source": f"./{PLUGIN}"}])
             for agent in ("claude", "codex"):
                 plugin = json.loads((root / PLUGIN / f".{agent}-plugin" / "plugin.json").read_text(encoding="utf-8"))
                 self.assertEqual(plugin["version"], "1.0.0")
         settings = tomllib.loads(self.settings.read_text(encoding="utf-8"))
-        self.assertTrue(settings["plugins"][f"{PLUGIN}@crececonia"]["enabled"])
+        self.assertTrue(settings["plugins"][f"{PLUGIN}@sergio-local"]["enabled"])
 
     def test_bandeja_never_installed(self):
         with self.assertRaises(WorkflowError):
-            install_plugin(self.config, "bandeja", codex_marketplace=self.codex, codex_config=self.settings,
+            install_plugin(self.config, "bandeja", codex_home=self.codex, codex_config=self.settings,
                            claude_marketplace_root=self.claude)
         self.assertFalse(self.codex.exists())
 
@@ -202,7 +199,7 @@ class PluginInstallTests(unittest.TestCase):
                     self.codex = self.root / f"codex-{agent}-{number}"
                     self.claude = self.root / f"claude-{agent}-{number}"
                     target = self.codex if agent == "codex" else self.claude
-                    self.settings = target / relative
+                    self.settings = target / (relative if agent == "claude" else (Path(".agents/plugins") / relative.relative_to(".claude-plugin") if relative.parts[0] == ".claude-plugin" else Path(".codex/plugins") / relative))
                     with self.assertRaisesRegex(WorkflowError, "solaparse"):
                         self.install()
                     self.assertFalse(self.codex.exists())
@@ -212,8 +209,8 @@ class PluginInstallTests(unittest.TestCase):
         self.settings = self.codex / "settings.toml"
         self.install()
         settings = tomllib.loads(self.settings.read_text(encoding="utf-8"))
-        self.assertTrue(settings["plugins"][f"{PLUGIN}@crececonia"]["enabled"])
-        manifest = json.loads((self.codex / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        self.assertTrue(settings["plugins"][f"{PLUGIN}@sergio-local"]["enabled"])
+        manifest = json.loads((self.codex / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["plugins"][0]["name"], PLUGIN)
 
     def test_dotdot_destination_cannot_enter_private_library(self):
@@ -234,3 +231,129 @@ class PluginInstallTests(unittest.TestCase):
         with self.assertRaises(WorkflowError):
             self.install(overwrite_local=True)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_native_marketplaces_and_preservation(self):
+        other = {"name": "pstack-codex", "source": {"source": "local", "path": "./other"}}
+        path = self.codex / ".agents/plugins/marketplace.json"
+        self.write(path, json.dumps({"name": "sergio-local", "interface": {"title": "Personal"}, "plugins": [other], "custom": 42}))
+        self.install()
+        data = json.loads(path.read_text())
+        self.assertEqual(data, {"name": "sergio-local", "interface": {"title": "Personal"}, "custom": 42, "plugins": [other, {
+            "name": PLUGIN, "source": {"source": "local", "path": f"./.codex/plugins/{PLUGIN}"},
+            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"}]})
+        claude = json.loads((self.claude / ".claude-plugin/marketplace.json").read_text())
+        self.assertEqual(claude, {"name": "crececonia", "owner": {"name": "CrececonIA"}, "plugins": [{"name": PLUGIN, "version": "1.0.0", "source": f"./{PLUGIN}"}]})
+
+    def test_foreign_marketplace_rejected(self):
+        self.write(self.codex / ".agents/plugins/marketplace.json", '{"name":"foreign","plugins":[]}')
+        with self.assertRaises(WorkflowError):
+            self.install(overwrite_local=True)
+        self.assertFalse(self.claude.exists())
+
+    def test_identical_manual_install_adopted(self):
+        self.install()
+        registry = self.config.library_dir / "installed-plugins.json"
+        registry.unlink()
+        self.install()
+        self.assertTrue(json.loads(registry.read_text())["plugins"][PLUGIN]["files"])
+
+    def test_old_registry_does_not_block_new_destination(self):
+        self.write(self.config.library_dir / "installed-plugins.json", json.dumps({"plugins": {PLUGIN: {
+            "files": {str(self.root / "old/plugin.json"): "old"}, "registrations": {}, "configs": {}}}}))
+        self.install()
+        self.assertTrue(self.member(self.codex).exists())
+
+    def test_cli_requires_each_destination(self):
+        from reel_skill_factory import __main__ as cli
+        import contextlib
+        import io
+        flags = {"--codex-home": self.codex, "--codex-config": self.settings, "--claude-marketplace": self.claude}
+        for missing in flags:
+            args = ["rsf", "plugins", "install", PLUGIN]
+            for flag, value in flags.items():
+                if flag != missing:
+                    args.extend([flag, str(value)])
+            with patch("sys.argv", args), patch.object(cli, "_load") as load, contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                cli.main()
+            self.assertEqual(exc.exception.code, 2)
+            load.assert_not_called()
+
+    def test_custom_marketplace_and_standard_config_location(self):
+        self.settings = self.codex / ".codex/config.toml"
+        self.install(codex_marketplace_name="personal")
+        data = tomllib.loads(self.settings.read_text())
+        self.assertEqual(data["plugins"], {f"{PLUGIN}@personal": {"enabled": True}})
+
+    def test_cli_install_holds_lock_and_returns_paths(self):
+        from reel_skill_factory import __main__ as cli
+        from reel_skill_factory import plugins
+        import contextlib
+        import io
+        held = []
+
+        @contextlib.contextmanager
+        def lock():
+            held.append(True)
+            yield
+            held.pop()
+
+        real_install = plugins.install_plugin
+
+        def install(*args, **kwargs):
+            self.assertEqual(held, [True])
+            return real_install(*args, **kwargs)
+
+        output = io.StringIO()
+        argv = ["rsf", "plugins", "install", PLUGIN, "--codex-home", str(self.codex),
+                "--codex-config", str(self.settings), "--claude-marketplace", str(self.claude)]
+        with patch("sys.argv", argv), patch.object(cli, "_load", return_value=self.config), patch.object(cli, "worker_lock", lock), patch.object(plugins, "install_plugin", side_effect=install), contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(), 0)
+        paths = json.loads(output.getvalue())["paths"]
+        self.assertIn(str(self.settings), paths)
+        self.assertTrue(all(Path(path).exists() for path in paths))
+
+    def test_manual_codex_category_and_policy_are_kept(self):
+        self.install()
+        path = self.codex / ".agents/plugins/marketplace.json"
+        data = json.loads(path.read_text())
+        data["plugins"][0]["category"] = "Design"
+        data["plugins"][0]["policy"] = {"installation": "INSTALLED_BY_DEFAULT", "authentication": "ON_INSTALL"}
+        self.write(path, json.dumps(data))
+        self.install()
+        entry = json.loads(path.read_text())["plugins"][0]
+        self.assertEqual(entry["category"], "Design")
+        self.assertEqual(entry["policy"]["installation"], "INSTALLED_BY_DEFAULT")
+
+    def test_manual_codex_source_edit_is_protected(self):
+        self.install()
+        path = self.codex / ".agents/plugins/marketplace.json"
+        data = json.loads(path.read_text())
+        data["plugins"][0]["source"] = {"source": "local", "path": "./otra"}
+        self.write(path, json.dumps(data))
+        with self.assertRaisesRegex(WorkflowError, "overwrite-local"):
+            self.install()
+
+    def test_manual_install_with_custom_category_adopted(self):
+        self.install()
+        (self.config.library_dir / "installed-plugins.json").unlink()
+        path = self.codex / ".agents/plugins/marketplace.json"
+        data = json.loads(path.read_text())
+        data["plugins"][0]["category"] = "Design"
+        self.write(path, json.dumps(data))
+        self.install()
+        self.assertEqual(json.loads(path.read_text())["plugins"][0]["category"], "Design")
+
+    def test_all_destinations_reject_private_library(self):
+        for attribute in ("codex", "claude", "settings"):
+            original = getattr(self, attribute)
+            setattr(self, attribute, self.config.library_dir / attribute)
+            with self.subTest(attribute=attribute), self.assertRaises(WorkflowError):
+                self.install()
+            setattr(self, attribute, original)
+
+    def test_home_can_contain_library_and_separate_claude_marketplace(self):
+        self.codex = self.root
+        self.settings = self.root / ".codex/config.toml"
+        self.claude = self.root / ".reel-skill-factory/marketplaces/crececonia"
+        self.install()
+        self.assertTrue(self.member(self.codex).is_file())
