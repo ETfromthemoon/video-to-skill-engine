@@ -66,6 +66,23 @@ def main() -> int:
     manual = sub.add_parser("set-category", help="fija manualmente una categoría")
     manual.add_argument("item_id")
     manual.add_argument("category")
+    plugins_parser = sub.add_parser("plugins", help="revisa propuestas de plugins de marca")
+    plugin_sub = plugins_parser.add_subparsers(dest="plugin_command", required=True)
+    plugin_sub.add_parser("list", help="lista plugins y propuestas pendientes")
+    proposal = plugin_sub.add_parser("propose", help="acumula una propuesta por categoría")
+    proposal.add_argument("plugin", nargs="?")
+    proposal.add_argument("--all", action="store_true")
+    proposal.add_argument("--major", action="store_true", help="propone explícitamente una versión mayor")
+    plugin_sub.add_parser("show", help="muestra la propuesta y su hash").add_argument("plugin")
+    approval = plugin_sub.add_parser("approve", help="aprueba exactamente la propuesta revisada")
+    approval.add_argument("plugin")
+    approval.add_argument("--sha256", required=True)
+    rejection = plugin_sub.add_parser("reject-merge", help="conserva el vídeo como miembro separado")
+    rejection.add_argument("plugin")
+    rejection.add_argument("item_id")
+    movement = plugin_sub.add_parser("move", help="reclasifica y recalcula las propuestas afectadas")
+    movement.add_argument("item_id")
+    movement.add_argument("category")
     vault = sub.add_parser("vault", help="actualiza o abre la bóveda local")
     vault.add_argument("--serve", action="store_true", help="bóveda interactiva en 127.0.0.1:8766")
     evaluation = sub.add_parser("evaluate", help="prueba un borrador en un directorio temporal")
@@ -101,6 +118,30 @@ def main() -> int:
         from .catalog_export import export_catalog
         print(json.dumps(export_catalog(ROOT, args.config, schema_version=args.schema_version), ensure_ascii=True, sort_keys=True))
         return 0
+    if args.command == "plugins":
+        from . import plugins
+        from .classify import categories
+        if args.plugin_command == "propose" and args.all == bool(args.plugin):
+            parser.error("indica PLUGIN o --all")
+        config = _load(args.config)
+        with worker_lock():
+            plugin_result: object
+            if args.plugin_command == "list":
+                plugin_result = plugins.list_plugins(config)
+            elif args.plugin_command == "propose":
+                plugin_ids = sorted(categories() - {"bandeja"}) if args.all else [args.plugin]
+                proposals = [plugins.propose(config, plugin_id, major=args.major) for plugin_id in plugin_ids]
+                plugin_result = proposals if args.all else proposals[0]
+            elif args.plugin_command == "show":
+                plugin_result = plugins.show(config, args.plugin)
+            elif args.plugin_command == "approve":
+                plugin_result = plugins.approve(config, args.plugin, args.sha256)
+            elif args.plugin_command == "reject-merge":
+                plugin_result = plugins.reject_merge(config, args.plugin, args.item_id)
+            else:
+                plugin_result = plugins.move(config, args.item_id, args.category)
+        print(json.dumps(plugin_result, ensure_ascii=True, sort_keys=True))
+        return 0
     if args.command == "set-category":
         from .classify import set_category
         config = _load(args.config)
@@ -109,52 +150,33 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         return 0
     if args.command == "classify":
-        from .classify import classify_path, classify_skill, current
-        from .library import draft_dir
+        from .classify import classification_candidates, classified_index, classify_path, classify_skill, current
         if args.all == bool(args.item_id):
             parser.error("indica ID o --all")
         config = _load(args.config)
         with worker_lock():
             state = read_catalog_state(ROOT / ".local-state")
+            existing = classified_index(config, state=state)
             if args.all:
-                candidates = []
-                for item_id, record in sorted(state.items()):
-                    if not isinstance(record, dict):
-                        continue
-                    skill = draft_dir(config, item_id) / "SKILL.md"
-                    if skill.is_file():
-                        candidates.append((item_id, skill, record))
-                approved_root = config.library_dir / "approved"
-                if approved_root.is_dir():
-                    for skill in sorted(approved_root.glob("*/SKILL.md")):
-                        metadata_path = skill.parent / "metadata.json"
-                        if not metadata_path.is_file():
-                            continue
-                        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                        item_id = metadata.get("item_id")
-                        if isinstance(item_id, str):
-                            candidates.append((item_id, skill, state.get(item_id, {})))
-                existing: dict[str, list[dict]] = {}
-                for item_id, skill, _ in candidates:
-                    metadata = json.loads((skill.parent / "metadata.json").read_text(encoding="utf-8"))
-                    classification = metadata.get("classification")
-                    if isinstance(classification, dict) and classification.get("category"):
-                        existing.setdefault(classification["category"], []).append({
-                            "item_id": item_id, "title": metadata.get("title"), "slug": metadata.get("slug")})
-                proposals = []
-                for item_id, skill, record in candidates:
-                    metadata = json.loads((skill.parent / "metadata.json").read_text(encoding="utf-8"))
+                classification_proposals = []
+                for item_id, skill, metadata in classification_candidates(config, state):
                     revision = hashlib.sha256(skill.read_bytes()).hexdigest()
                     if current(metadata, revision):
                         continue
+                    record = state.get(item_id, {})
                     proposed = classify_path(skill, task_intent=record.get("task_intent"),
                                              existing=existing, apply=args.apply)
-                    proposals.append({"item_id": item_id, "path": str(skill), "classification": proposed})
-                print(json.dumps(proposals, ensure_ascii=True, sort_keys=True))
+                    classification_proposals.append({"item_id": item_id, "path": str(skill), "classification": proposed})
+                    # Include preceding dry-run proposals too, without writing metadata.
+                    existing = {category: [item for item in members if item["item_id"] != item_id]
+                                for category, members in existing.items()}
+                    existing.setdefault(proposed["category"], []).append({
+                        "item_id": item_id, "title": metadata.get("title"), "slug": metadata.get("slug")})
+                print(json.dumps(classification_proposals, ensure_ascii=True, sort_keys=True))
             else:
                 record = state.get(args.item_id, {})
                 result = classify_skill(config, args.item_id, task_intent=record.get("task_intent"),
-                                        apply=not args.dry_run, force=True)
+                                        existing=existing, apply=not args.dry_run, force=True)
                 print(json.dumps(result, ensure_ascii=True, sort_keys=True))
         return 0
     if args.command == "doctor":

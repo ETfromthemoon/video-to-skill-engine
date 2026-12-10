@@ -7,8 +7,9 @@ import re
 from html import escape
 from pathlib import Path
 
-from . import harness
-from .core import WorkflowError
+from . import harness, plugins
+from .classify import taxonomy
+from .core import Config, WorkflowError
 from .demo import motion_evidence_ready, read_demo, requires_motion, skill_revision
 from .fsutil import atomic_write_text
 from .installs import installed_preview, local_edits, read_activation, version_of
@@ -27,6 +28,7 @@ LIFECYCLE_LABELS = {"active": "Activa", "uninstalled": "Desinstalada", "discarde
                     "archived": "Archivada"}
 PARKED = frozenset({"discarded", "archived"})
 STYLE += ".card{margin:0}.card>summary{display:list-item}.card-title{display:block;font-size:1.25rem;margin:8px 0 0}.card>summary .meta{display:block;margin-top:4px;font-weight:400}.card-content{margin-top:14px}.example pre{max-height:260px;overflow:auto}.example iframe{height:300px}"
+STYLE += ".plugins{margin:28px 0}.plugins select{font:inherit;max-width:100%;padding:8px}.plugins select:focus-visible{outline:3px solid #185caa;outline-offset:2px}.plugins pre{max-height:360px;overflow:auto}"
 
 
 def _text(value: object) -> str:
@@ -132,9 +134,109 @@ def _repair_controls(item_id: str, token: str, state_dir: Path, activity: dict |
             f'<p role="status">{_text(message)}</p></details>{summary}')
 
 
+def _video_sources(videos: object) -> dict[str, str]:
+    return {str(video["item_id"]): str(video.get("source", "")) for video in _list(videos)
+            if isinstance(video, dict) and video.get("item_id")}
+
+
+def _plugin_video_controls(token: str, plugin_id: str, item_id: str, *, merged: bool) -> str:
+    hidden = f'<input type="hidden" name="plugin_id" value="{_text(plugin_id)}">'
+    options = "".join(f'<option value="{_text(category["id"])}">{_text(category["label"])}</option>'
+                      for category in taxonomy()["categories"])
+    forms = _form(token, item_id, hidden
+                  + f'<label>Mover skill a…<select name="category" required>{options}</select></label>'
+                  '<button name="action" value="plugin-move">Mover skill</button>')
+    if merged:
+        forms += _form(token, item_id, hidden
+                       + '<button class="quiet" name="action" value="plugin-reject-merge">Rechazar fusión</button>')
+    forms += _form(token, item_id, hidden
+                   + '<button class="caution" name="action" value="discard">Descartar vídeo</button>')
+    return forms
+
+
+def _plugin_member(member: dict, sources: dict[str, str], plugin_id: str, token: str | None,
+                   activity: dict | None) -> str:
+    confidence = member.get("confidence")
+    confidence_text = f" · confianza {confidence:.0%}" if isinstance(confidence, (int, float)) else ""
+    html = f'<h4>{_text(member.get("slug"))}{_text(confidence_text)}</h4>'
+    member_sources = {**sources, **_video_sources(member.get("source_videos"))}
+    for section in _list(member.get("sections")):
+        if not isinstance(section, dict):
+            continue
+        references = "; ".join(f"{item_id}: {member_sources.get(str(item_id), '')}"
+                                for item_id in _list(section.get("source_item_ids")))
+        html += f'<p><strong>{_text(section.get("title"))}</strong> · Vídeos de origen: {_text(references)}</p>'
+    if member.get("diff"):
+        label = "Diff de fusión" if member.get("contribution") == "merged" else "Diff de skill"
+        html += f'<details><summary>{label}</summary><pre>{_text(member["diff"])}</pre></details>'
+    removed = [entry for entry in _list(member.get("removed")) if isinstance(entry, dict)]
+    if removed:
+        html += '<details><summary>Texto retirado y motivo</summary><ul>'
+        html += "".join(f'<li>{_text(entry.get("text"))} — {_text(entry.get("reason"))}</li>' for entry in removed)
+        html += '</ul></details>'
+    ids = list(_video_sources(member.get("source_videos"))) or [str(member.get("item_id", ""))]
+    for item_id in ids:
+        html += f'<p class="meta">{_text(item_id)}: {_text(member_sources.get(item_id, ""))}</p>'
+        if token and item_id:
+            html += _plugin_video_controls(token, plugin_id, item_id,
+                                           merged=item_id in _list(member.get("merge_item_ids")))
+        message = (activity or {}).get(item_id)
+        if message:
+            html += f'<p role="status">{_text(message)}</p>'
+    return html
+
+
+def _plugin_cards(config: Config | None, token: str | None, activity: dict | None) -> str:
+    if config is None:
+        return ""
+    cards = []
+    try:
+        summaries = plugins.list_plugins(config)
+        for summary in summaries:
+            if not summary.get("pending_proposal"):
+                continue
+            plugin_id = str(summary["id"])
+            proposal = plugins.show(config, plugin_id)
+            if proposal is None:
+                continue
+            old = proposal.get("base_version")
+            version = f'v{old}' if old else "Sin versión aprobada"
+            version += f' → v{proposal.get("version", "")} (propuesta)'
+            html = (f'<article class="card"><h3>{_text(plugin_id)}</h3>'
+                    f'<p class="badge">{_text(version)}</p>')
+            sources = _video_sources(proposal.get("source_videos"))
+            html += '<h4>Vídeos de origen</h4><ul>'
+            html += "".join(f'<li>{_text(item_id)}: {_text(source)}</li>' for item_id, source in sources.items())
+            html += '</ul>'
+            for contribution, label in (("new", "Nuevos"), ("merged", "Fusionados"),
+                                         ("unchanged", "Sin cambios"), ("corrected", "Corregidos")):
+                members = [member for member in _list(proposal.get("members"))
+                           if isinstance(member, dict) and member.get("contribution") == contribution]
+                if members:
+                    html += f'<details open><summary>{label} ({len(members)})</summary>'
+                    html += "".join(_plugin_member(member, sources, plugin_id, token, activity) for member in members)
+                    html += '</details>'
+            html += ('<details><summary>Diff del índice</summary>'
+                     f'<pre>{_text(proposal.get("index_diff"))}</pre></details>')
+            if token:
+                html += _form(token, plugin_id,
+                              f'<input type="hidden" name="plugin_id" value="{_text(plugin_id)}">'
+                              f'<input type="hidden" name="sha256" value="{_text(proposal.get("sha256"))}">'
+                              '<button name="action" value="plugin-approve">Aprobar versión</button>')
+            message = (activity or {}).get(plugin_id)
+            if message:
+                html += f'<p role="status">{_text(message)}</p>'
+            cards.append(html + '</article>')
+    except (OSError, ValueError, WorkflowError) as exc:
+        cards.append(f'<p class="warning">No se pudieron leer los plugins: {_text(exc)}</p>')
+    return ('<section class="plugins" aria-label="Plugins"><h2>Plugins</h2><div class="grid">'
+            + "".join(cards) + '</div></section>') if cards else ""
+
+
 def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | None = None,
                  activity: dict | None = None, invocation: str = "${name}",
-                 harness_label: str = "tu agente de código", workflow_error: str = "") -> str:
+                 harness_label: str = "tu agente de código", workflow_error: str = "",
+                 config: Config | None = None) -> str:
     """Render the vault. ``invocation`` is the harness format, e.g. "/{name}" or "${name}"."""
     cards: list[tuple[str, str]] = []
     opened = False
@@ -385,7 +487,7 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
             f'{counter}'
              '<p>Revisa el ejemplo. Si te sirve, elige un nombre y aprueba; si falta algo, pide un cambio. '
              '<a href="/">Actualizar progreso</a>.</p>'
-            f'{help_panel}<div class="grid">{content}</div>{parked}</main></html>')
+            f'{help_panel}{_plugin_cards(config, token, activity)}<div class="grid">{content}</div>{parked}</main></html>')
 
 
 def write_vault(state: dict, jobs_dir: Path, state_dir: Path, *, config: object | None = None) -> Path:
@@ -393,5 +495,6 @@ def write_vault(state: dict, jobs_dir: Path, state_dir: Path, *, config: object 
     state_dir.mkdir(parents=True, exist_ok=True)
     target = state_dir / "vault.html"
     invocation, label = presentation(config)
-    atomic_write_text(target, render_vault(state, jobs_dir, state_dir, invocation=invocation, harness_label=label))
+    atomic_write_text(target, render_vault(state, jobs_dir, state_dir, invocation=invocation, harness_label=label,
+                                          config=config if isinstance(config, Config) else None))
     return target

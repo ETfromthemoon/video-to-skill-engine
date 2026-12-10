@@ -18,6 +18,13 @@ class ClassificationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        for name, value in (("STATE_DIR", self.root / "state"),
+                            ("STATE_PATH", self.root / "state" / "results.sqlite3"),
+                            ("LEGACY_STATE_PATH", self.root / "state" / "results.json"),
+                            ("JOBS_DIR", self.root / "jobs")):
+            patcher = patch.object(worker, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.config = Config(self.root, "base", 60, library_dir=self.root / "library")
         self.draft = self.config.library_dir / "drafts" / "ABC123"
         self.draft.mkdir(parents=True)
@@ -32,6 +39,11 @@ class ClassificationTests(unittest.TestCase):
 
     def metadata(self):
         return json.loads(self.meta.read_text(encoding="utf-8"))
+
+    def test_fixture_never_renders_vault_into_repository_state(self):
+        with patch.object(worker, "write_vault") as render:
+            worker._refresh_vault({})
+        self.assertTrue(render.call_args.args[2].is_relative_to(self.root))
 
     def test_valid_low_confidence_and_unknown_category(self):
         for category, confidence, expected in (("crececonia-diseno", .91, "crececonia-diseno"),

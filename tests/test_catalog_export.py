@@ -166,3 +166,20 @@ class CatalogExportTests(unittest.TestCase):
         self.assertEqual(upgraded["entries"][0]["classification"]["category"], "crececonia-web")
         self.assertEqual({k: v for k, v in upgraded["entries"][0].items() if k != "classification"},
                          json.loads(baseline)["entries"][0])
+
+    def test_v2_plugins_are_read_only_and_do_not_change_v1(self):
+        before_v1 = self.export()
+        plugin = self.library / "plugins" / "crececonia-web"
+        (plugin / "proposal").mkdir(parents=True)
+        self.write(plugin / "plugin.lock.json", {"plugin": "crececonia-web", "version": "1.0.0",
+                   "members": [{"item_id": "video-example", "slug": "example", "sha256": "abc",
+                                "source_videos": [{"item_id": "video-example", "source": "Local test video"}],
+                                "contribution": "new"}], "index_sha256": "xyz"})
+        self.write(plugin / "proposal" / "proposal.json", {"version": "1.1.0"})
+        before = self.snapshot()
+        plugins = export_catalog(self.root, self.config, schema_version=2)["plugins"]
+        self.assertIn({"id": "crececonia-web", "version": "1.0.0", "members": ["video-example"],
+                       "pending_proposal": True}, plugins)
+        self.assertNotIn("bandeja", [plugin["id"] for plugin in plugins])
+        self.assertEqual(self.export(), before_v1)
+        self.assertEqual(self.snapshot(), before)

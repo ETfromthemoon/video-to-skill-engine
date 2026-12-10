@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import core
 from .core import Config, ROOT, WorkflowError
-from .library import draft_dir, write_json
+from .library import ITEM_ID, draft_dir, write_json
 
 
 def taxonomy() -> dict:
@@ -40,6 +40,49 @@ def current(metadata: dict, revision: str) -> bool:
     return (isinstance(classification, dict) and classification.get("source") == "manual") or (
         isinstance(classification, dict) and classification.get("category") in categories()
         and classification.get("revision_sha256") == revision)
+
+
+def classification_candidates(config: Config, state: dict) -> list[tuple[str, Path, dict]]:
+    """Read both library copies, excluding parked videos without mutating job state."""
+    candidates = []
+    for folder in ("approved", "drafts"):
+        root = config.library_dir / folder
+        for skill in sorted(root.glob("*/SKILL.md")):
+            if not skill.resolve().is_relative_to(root.resolve()):
+                raise WorkflowError("Skill fuera de la biblioteca privada")
+            metadata = _metadata(skill.parent / "metadata.json")
+            item_id = metadata.get("item_id", skill.parent.name if folder == "drafts" else None)
+            if not isinstance(item_id, str) or not ITEM_ID.fullmatch(item_id):
+                continue
+            record = state.get(item_id, {})
+            if (metadata.get("lifecycle") in {"discarded", "archived"}
+                    or record.get("lifecycle") in {"discarded", "archived"}):
+                continue
+            candidates.append((item_id, skill, metadata))
+    return candidates
+
+
+def classified_index(config: Config, *, state: dict | None = None) -> dict[str, list[dict]]:
+    """Category context for classification; drafts take precedence over approved copies."""
+    if state is None:
+        from .catalog_export import _state
+        from .worker import STATE_DIR
+        state = _state(STATE_DIR)
+    selected: dict[str, tuple[str, dict]] = {}
+    for item_id, skill, metadata in classification_candidates(config, state):
+        # An unclassified/stale draft must not inherit its approved copy's category.
+        selected.pop(item_id, None)
+        classification = metadata.get("classification")
+        if (not isinstance(classification, dict) or classification.get("category") not in categories()
+                or not current(metadata, _revision(skill))):
+            continue
+        selected[item_id] = (classification["category"], {
+            "item_id": item_id, "slug": metadata.get("slug"), "title": metadata.get("title")})
+    index: dict[str, list[dict]] = {}
+    for item_id in sorted(selected):
+        category, item = selected[item_id]
+        index.setdefault(category, []).append(item)
+    return index
 
 
 def _validate(answer: dict) -> None:
@@ -100,14 +143,23 @@ def classify_skill(config: Config, item_id: str, job_dir: Path | None = None, *,
 def set_category(config: Config, item_id: str, category: str) -> dict:
     if category not in categories():
         raise WorkflowError(f"Categoría desconocida: {category}")
-    skill = draft_dir(config, item_id) / "SKILL.md"
-    metadata_path = skill.parent / "metadata.json"
-    metadata = _metadata(metadata_path)
-    old = metadata.get("classification")
-    old = old if isinstance(old, dict) else {}
-    classification = {"category": category, "confidence": 1.0, "use_when": old.get("use_when", ""),
-                      "techniques": old.get("techniques", []), "overlaps": old.get("overlaps", []),
-                      "revision_sha256": _revision(skill), "classified_at": datetime.now(UTC).isoformat(),
-                      "source": "manual"}
-    write_json(metadata_path, {**metadata, "classification": classification})
+    draft = draft_dir(config, item_id) / "SKILL.md"  # Validate the ID even for approved-only members.
+    copies = [(skill, metadata) for candidate_id, skill, metadata in classification_candidates(config, {})
+              if candidate_id == item_id]
+    if not copies:
+        raise WorkflowError(f"No hay una skill clasificable para {item_id}")
+    updates = []
+    classification: dict = {}
+    for skill, metadata in copies:
+        old = metadata.get("classification")
+        old = old if isinstance(old, dict) else {}
+        value = {"category": category, "confidence": 1.0, "use_when": old.get("use_when", ""),
+                 "techniques": old.get("techniques", []), "overlaps": old.get("overlaps", []),
+                 "revision_sha256": _revision(skill), "classified_at": datetime.now(UTC).isoformat(),
+                 "source": "manual"}
+        updates.append((skill.parent / "metadata.json", {**metadata, "classification": value}))
+        if not classification or skill == draft:
+            classification = value
+    for path, metadata in updates:
+        write_json(path, metadata)
     return classification

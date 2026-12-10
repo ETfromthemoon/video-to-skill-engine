@@ -1,0 +1,5 @@
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["description", "instructions_md"],
+  "properties": {"description": {"type": "string"}, "instructions_md": {"type": "string"}}
+}

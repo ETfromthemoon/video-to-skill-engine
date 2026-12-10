@@ -42,6 +42,10 @@ class InboxTests(unittest.TestCase):
         patcher = patch.object(worker, "inspect_video", return_value=self.visual)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Worker orchestration tests never invoke classification/plugin models.
+        patcher = patch.object(worker, "classify_skill", return_value={"category": "bandeja"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def make_old(self, name: str, content: bytes) -> Path:
         path = self.inbox / name

@@ -1,5 +1,26 @@
 # Uso avanzado y mantenimiento
 
+## Plugins de marca
+
+Cada categoría salvo `bandeja` puede reunir sus skills en un plugin privado. En la sección **Plugins** de la Bóveda aparecen las propuestas con versión vigente y propuesta, vídeos, miembros nuevos/fusionados/sin cambios, confianza, retiradas y diffs. **Aprobar versión** sólo actualiza la biblioteca; no instala en agentes. **Rechazar fusión** deja el vídeo como miembro independiente; **Mover skill a…** fija una categoría manual y recalcula ambas propuestas. **Descartar vídeo** reutiliza el ciclo de vida existente (sólo permite descartar elementos en revisión).
+
+```powershell
+python -B -m reel_skill_factory plugins list
+python -B -m reel_skill_factory plugins propose crececonia-diseno
+python -B -m reel_skill_factory plugins propose --all
+python -B -m reel_skill_factory plugins propose crececonia-diseno --major
+python -B -m reel_skill_factory plugins show crececonia-diseno
+python -B -m reel_skill_factory plugins approve crececonia-diseno --sha256 HASH_REVISADO
+python -B -m reel_skill_factory plugins reject-merge crececonia-diseno ID_VIDEO_NUEVO
+python -B -m reel_skill_factory plugins move ID_VIDEO crececonia-web
+```
+
+`show` entrega el JSON con `sha256` de toda la propuesta. Si cambia cualquier archivo o una fuente deja de estar vigente, la aprobación rechaza la revisión anterior. Revisa de nuevo tras recalcular. Las llamadas sucesivas a `propose` acumulan vídeos en el mismo `proposal/`; una llamada sin cambios reutiliza la propuesta pendiente, y un fallo de modelo conserva la anterior. Si sólo había vídeos sin aprobar y ya no queda ninguno elegible, se retira la propuesta vacía.
+
+La primera versión es `1.0.0`; un miembro nuevo o una fusión incrementa la menor, y una corrección sin cambio de miembros incrementa el parche. La retirada de miembros por mover/descartar también incrementa la menor; `--major` reserva el salto mayor a una decisión humana. Las versiones anteriores quedan en `history/vX.Y.Z/`. Si una aprobación se interrumpe, repítela con el mismo hash. Los originales permanecen disponibles para separar una fusión rechazada.
+
+La instalación de A2 sólo está expuesta como API `plugins.install_plugin(config, plugin_id, *, codex_marketplace, codex_config, claude_marketplace_root, overwrite_local=False)`. Los tres destinos son obligatorios. Las raíces locales reciben copias aprobadas y `.claude-plugin/marketplace.json`; el TOML indicado recibe `[plugins."<id>@crececonia"]` con `enabled = true`. No hay descubrimiento de carpetas personales, comando de registro ni instalación automática. Si se editó un archivo o una entrada gestionada, la API rechaza el reemplazo salvo `overwrite_local=True` y conserva sus bytes en `history/local-edits/`. Estos formatos locales sólo se han comprobado con dobles y directorios temporales, sin validar un marketplace real.
+
 ## Clasificar skills privadas
 
 Con el checkout como directorio actual y la configuración local cargada:

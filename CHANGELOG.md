@@ -1,5 +1,12 @@
 # Cambios
 
+## Sin publicar — A2: plugins de marca
+
+- Un plugin privado por categoría, salvo `bandeja`, con manifiestos Claude/Codex, lock, índice orquestador y una propuesta acumulativa revisable.
+- Fusiones con fuentes por sección y retiradas justificadas; versiones semánticas, aprobación por SHA-256 e historial recuperable. Mover, rechazar fusiones y descartar conservan el control humano.
+- Contexto de skills clasificadas compartido por CLI y trabajador; un fallo al proponer no pierde el borrador. Bóveda con tarjetas Plugins y acciones protegidas; catálogo v2 incluye plugins, v1 conserva su contrato.
+- Instalador programático con destinos obligatorios, protección de ediciones locales y respaldos. Sin registro automático en marketplaces del sistema.
+
 ## Sin publicar — A1: clasificación automática
 
 - Taxonomía cerrada de cuatro áreas y bandeja, clasificación por revisión y categoría manual protegida.
