@@ -42,6 +42,14 @@ class WorkflowError(RuntimeError):
     pass
 
 
+class InboxUnavailableError(WorkflowError):
+    """The configured inbox is missing; a mounted Drive may return later."""
+
+    def __init__(self, inbox: Path):
+        self.inbox = inbox
+        super().__init__(f"No existe la carpeta de Drive sincronizada: {inbox}")
+
+
 class TransientError(WorkflowError):
     """A failure that may succeed if retried later (network, quota, timeout)."""
 
@@ -170,8 +178,6 @@ def load_config(path: Path) -> Config:
             raise WorkflowError(field.message)
         values[field.key] = value
     inbox = Path(str(data.get("inbox_dir", ""))).expanduser()
-    if not inbox.is_dir():
-        raise WorkflowError(f"No existe la carpeta de Drive sincronizada: {inbox}")
     library = Path(str(data.get("library_dir", DEFAULT_LIBRARY))).expanduser()
     if not library.is_absolute():
         raise WorkflowError("library_dir debe ser una ruta absoluta fuera del repositorio")
@@ -180,6 +186,10 @@ def load_config(path: Path) -> Config:
         raise WorkflowError("library_dir debe quedar fuera del repositorio y de la carpeta de entrada")
     if values["harness"] == "custom" and not values["harness_command"]:
         raise WorkflowError("harness custom requiere harness_command en config.local.json")
+    if not inbox.exists():
+        raise InboxUnavailableError(inbox)
+    if not inbox.is_dir():
+        raise WorkflowError(f"La entrada no es una carpeta: {inbox}")
     return Config(inbox_dir=inbox.resolve(), library_dir=library, **values)
 
 
