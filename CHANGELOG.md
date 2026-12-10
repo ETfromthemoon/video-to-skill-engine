@@ -1,5 +1,10 @@
 # Cambios
 
+## Sin publicar — fusión conservadora
+
+- Umbral de fusión 0.85 y compatibilidad obligatoria con la semilla, sin encadenamiento por otros miembros; selección por mayor puntuación con la semilla también en correcciones.
+- `classify --all` clasifica una vez por `item_id`, prioriza el borrador y evita duplicados en el contexto.
+
 ## Sin publicar — A2: plugins de marca
 
 - Un plugin privado por categoría, salvo `bandeja`, con manifiestos Claude/Codex, lock, índice orquestador y una propuesta acumulativa revisable.

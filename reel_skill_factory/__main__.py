@@ -159,7 +159,10 @@ def main() -> int:
             existing = classified_index(config, state=state)
             if args.all:
                 classification_proposals = []
-                for item_id, skill, metadata in classification_candidates(config, state):
+                # Candidates list approved copies first; drafts replace them by item ID.
+                candidates = {item_id: (skill, metadata)
+                              for item_id, skill, metadata in classification_candidates(config, state)}
+                for item_id, (skill, metadata) in candidates.items():
                     revision = hashlib.sha256(skill.read_bytes()).hexdigest()
                     if current(metadata, revision):
                         continue
