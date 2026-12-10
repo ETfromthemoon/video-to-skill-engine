@@ -8,8 +8,9 @@ import sys
 import tempfile
 import time
 import uuid
+import contextlib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import state_store
@@ -17,7 +18,7 @@ from .core import ROOT, TIMESTAMP, TransientError, WorkflowError, configure_mode
 from .fsutil import atomic_write_json, atomic_write_text
 from .library import draft_dir, save_draft
 from .demo import create_demo
-from .inputs import InboxItem, inbox_files, read_inbox_item, rename_input
+from .inputs import InboxItem, clean_task_intent, inbox_files, read_inbox_item, rename_input
 from .visual import inspect_video
 from .vault import write_vault
 
@@ -26,6 +27,11 @@ STATE_DIR = ROOT / ".local-state"
 STATE_PATH = STATE_DIR / "results.sqlite3"
 LEGACY_STATE_PATH = STATE_DIR / "results.json"
 JOBS_DIR = STATE_DIR / "jobs"
+
+# Lifecycle states the scheduled worker must never reprocess on its own.
+PARKED_LIFECYCLES = frozenset({"discarded", "archived"})
+# Record keys owned by the review lifecycle; a regenerated draft must keep them.
+PRESERVED_KEYS = ("created_at", "lifecycle", "active", "version", "task_intent")
 
 # Automatic retries for transient failures (network, timeouts, model quota).
 MAX_AUTO_RETRIES = 3
@@ -40,6 +46,15 @@ class ProcessOptions:
     use_saved_transcript: bool = False
     refresh_draft: bool = False
     feedback: str | None = None
+    task_intent: str | None = None
+
+
+# Config of the current process, so the static vault shows the configured harness invocation.
+_vault_config: dict = {}
+
+
+def remember_vault_config(config) -> None:
+    _vault_config["config"] = config
 
 
 def _write_text(path: Path, value: str) -> None:
@@ -48,7 +63,7 @@ def _write_text(path: Path, value: str) -> None:
 
 def _refresh_vault(state: dict) -> None:
     try:
-        write_vault(state, JOBS_DIR, STATE_DIR)
+        write_vault(state, JOBS_DIR, STATE_DIR, config=_vault_config.get("config"))
     except (OSError, ValueError) as exc:
         print(f"No se pudo actualizar la bóveda local: {exc}", file=sys.stderr, flush=True)
 
@@ -75,12 +90,39 @@ def load_state() -> dict:
         raise WorkflowError(str(exc)) from exc
 
 
+def update_record(item_id: str, changes: dict) -> dict:
+    """Merge ``changes`` into one record (None removes a key) and refresh the static vault."""
+    try:
+        record = state_store.update_record(STATE_PATH, item_id, changes)
+    except state_store.StateError as exc:
+        raise WorkflowError(str(exc)) from exc
+    with contextlib.suppress(WorkflowError):
+        _refresh_vault(load_state())
+    return record
+
+
 def recover_interrupted_demos(state: dict) -> bool:
     """Call only with worker_lock held: no legitimate demo writer can be active."""
     changed = False
     for record in state.values():
         if record.get("status") == "demo_processing":
             record.update(status="draft", demo_error="La demostración se interrumpió. Pulsa Crear ejemplo para reintentar.")
+            changed = True
+    return changed
+
+
+def reconcile_lifecycles(state: dict) -> bool:
+    """Record ``lifecycle``/``active`` on items approved before these states existed.
+
+    Call with ``worker_lock`` held; returns True when ``state`` changed.
+    """
+    changed = False
+    for item_id, record in state.items():
+        if (not isinstance(record, dict) or "lifecycle" in record
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", str(item_id))):
+            continue
+        if (JOBS_DIR / item_id / "activation.json").is_file():
+            record.update(lifecycle="active", active=True, version=record.get("version") or 1)
             changed = True
     return changed
 
@@ -129,7 +171,7 @@ def _failure_record(previous: dict, exc: Exception) -> dict:
     attempts = int(previous.get("attempts", 0)) + 1 if previous.get("status") == "failed" else 1
     transient = isinstance(exc, TransientError)
     record = {**previous, "status": "failed", "error": str(exc), "attempts": attempts,
-              "transient": transient}
+              "transient": transient, "created_at": previous.get("created_at") or time.time()}
     if transient and attempts < MAX_AUTO_RETRIES:
         record["next_retry_at"] = time.time() + retry_delay(attempts)
     else:
@@ -203,7 +245,7 @@ def _saved_transcript(job_dir: Path) -> dict:
 
 def _analyze(item: InboxItem, model: str, job_dir: Path, visual: dict, *,
              use_saved: bool = False, force_whisper: bool = False,
-             feedback: str | None = None) -> tuple[dict, dict]:
+             feedback: str | None = None, task_intent: str | None = None) -> tuple[dict, dict]:
     attempt = _attempt_dir(job_dir, "edited" if use_saved else model)
     with tempfile.TemporaryDirectory(prefix="reel-skill-", ignore_cleanup_errors=True) as temp:
         workdir = Path(temp)
@@ -221,7 +263,7 @@ def _analyze(item: InboxItem, model: str, job_dir: Path, visual: dict, *,
         _save_transcript(attempt, transcript, "edited" if use_saved else model)
         try:
             result = generate(item.source, transcript, workdir, source_type=item.source_type,
-                              visual=visual, revision_feedback=feedback)
+                              visual=visual, task_intent=task_intent, revision_feedback=feedback)
         finally:
             for name in ("source-map.json", "source-map-revision.json", "generation.json", "fidelity.json",
                          "revision.json", "fidelity-revision.json", "metrics.jsonl"):
@@ -250,6 +292,11 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         history.mkdir(parents=True, exist_ok=False)
         _write_text(history / "result.json", old_result.read_text(encoding="utf-8"))
         _write_text(history / "analysis.md", (job_dir / "analysis.md").read_text(encoding="utf-8"))
+    # Precedence: an explicit correction, then the .txt second line, then the saved intent.
+    task_intent = options.task_intent or item.task_intent or previous.get("task_intent")
+    previous["created_at"] = previous.get("created_at") or time.time()
+    if task_intent:
+        previous["task_intent"] = task_intent
     state[item.item_id] = {**previous, "status": "processing", "source": item.source,
                            "filename": item.filename, "job_dir": str(job_dir)}
     _write_json(STATE_PATH, state)
@@ -258,7 +305,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
                            max_frames=getattr(config, "visual_max_frames", 48))
     use_saved = options.use_saved_transcript or options.refresh_draft
     transcript, result = _analyze(item, model, job_dir, visual, use_saved=use_saved,
-                                  feedback=options.feedback)
+                                  feedback=options.feedback, task_intent=task_intent)
     chosen_model = "edited" if use_saved else model
     fallback_error = None
     fallback = config.review_whisper_model
@@ -267,7 +314,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         print(f"Transcripción dudosa; reintentando con Whisper {fallback}", flush=True)
         try:
             improved_transcript, improved_result = _analyze(item, fallback, job_dir, visual,
-                                                            force_whisper=True)
+                                                            force_whisper=True, task_intent=task_intent)
             # A contradictory "not_skillable" result is not enough to discard a method.
             if improved_result["status"] != "not_skillable":
                 transcript, result, chosen_model = improved_transcript, improved_result, fallback
@@ -281,6 +328,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
     record = {"status": result["status"], "source": item.source, "filename": item.filename,
               "job_dir": str(job_dir), "model": chosen_model,
               "review_reason": result["review_reason"], "analysis": result["analysis"]}
+    record.update({key: previous[key] for key in PRESERVED_KEYS if key in previous})
     record['original_filename'] = previous.get('original_filename', item.filename)
     if result['status'] == 'skillable' and result.get('title'):
         try:
@@ -330,7 +378,12 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
         raise WorkflowError("--use-transcript requiere un ID de video")
     if options.feedback and (not options.refresh_draft or not 10 <= len(options.feedback.strip()) <= 2000):
         raise WorkflowError("La corrección requiere --refresh-draft y un comentario de 10 a 2000 caracteres")
+    if options.task_intent is not None:
+        if not options.target_id:
+            raise WorkflowError("La intención requiere un ID de video")
+        options = replace(options, task_intent=clean_task_intent(options.task_intent))
     config = load_config(config_path)
+    remember_vault_config(config)
     if hasattr(config, "model_cache"):
         configure_models(config)
     count = failures = 0
@@ -340,7 +393,8 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
             print("Otro procesamiento está en curso; esta pasada se omite", flush=True)
             return 0, 0
         state = load_state()
-        if recover_interrupted_demos(state):
+        recovered = recover_interrupted_demos(state)
+        if reconcile_lifecycles(state) or recovered:
             save_state(state)
         for path in inbox_files(config.inbox_dir):
             key = path.name
@@ -356,6 +410,10 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
                     continue
                 found_target = found_target or bool(options.target_id)
                 previous = state.get(key, {}).copy()
+                if previous.get("lifecycle") in PARKED_LIFECYCLES:
+                    if options.target_id:
+                        raise WorkflowError("Este video está descartado o archivado; restáuralo antes de reprocesarlo")
+                    continue
                 if previous.get("status") == "draft" and options.target_id and not options.refresh_draft:
                     raise WorkflowError("Este video ya tiene un borrador local; usa --refresh-draft")
                 if options.refresh_draft and previous.get("status") not in {"draft", "needs_review"}:
@@ -392,7 +450,9 @@ def print_status(item_id: str | None = None) -> None:
         print(json.dumps({item_id: state[item_id]}, ensure_ascii=False, indent=2))
     elif state:
         for key, value in sorted(state.items()):
-            print(f"{key}: {value.get('status', 'desconocido')}"
+            lifecycle = value.get("lifecycle")
+            extra = f" [{lifecycle}" + (f" v{value['version']}" if value.get("version") else "") + "]" if lifecycle else ""
+            print(f"{key}: {value.get('status', 'desconocido')}{extra}"
                      + (f" — {value['job_dir']}" if value.get("job_dir") else ""))
     else:
         print("No hay videos procesados")
