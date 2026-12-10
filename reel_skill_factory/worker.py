@@ -18,7 +18,7 @@ from . import state_store
 from .core import ROOT, TIMESTAMP, TransientError, WorkflowError, configure_models, generate, load_config, transcribe
 from .fsutil import atomic_write_json, atomic_write_text
 from .library import draft_dir, save_draft, write_json
-from .classify import classify_skill
+from .classify import classified_index, classify_skill
 from .demo import create_demo
 from .inputs import InboxItem, clean_task_intent, inbox_files, read_inbox_item, rename_input
 from .visual import inspect_video
@@ -323,11 +323,13 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         except (OSError, UnicodeError, WorkflowError) as exc:
             fallback_error = str(exc)
     draft_path = None
+    plugin_error = None
     if result["status"] == "skillable":
         draft_path = save_draft(config, item.item_id, item.source, result,
                                 update=options.refresh_draft)
         try:
-            classify_skill(config, item.item_id, job_dir, task_intent=task_intent)
+            classification = classify_skill(config, item.item_id, job_dir, task_intent=task_intent,
+                                            existing=classified_index(config, state=state))
         except Exception as exc:
             metadata_path = draft_path.parent / "metadata.json"
             if draft_path.is_file():
@@ -336,11 +338,20 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
                     metadata["classification"] = {"status": "error", "error_type": type(exc).__name__,
                                                   "revision_sha256": hashlib.sha256(draft_path.read_bytes()).hexdigest()}
                     write_json(metadata_path, metadata)
+        else:
+            if classification.get("category") and classification["category"] != "bandeja":
+                try:
+                    from .plugins import propose
+                    propose(config, classification["category"])
+                except Exception as exc:
+                    plugin_error = str(exc)
     _save_current(job_dir, transcript, result, chosen_model)
     record = {"status": result["status"], "source": item.source, "filename": item.filename,
               "job_dir": str(job_dir), "model": chosen_model,
               "review_reason": result["review_reason"], "analysis": result["analysis"]}
     record.update({key: previous[key] for key in PRESERVED_KEYS if key in previous})
+    if plugin_error is not None:
+        record["plugin_error"] = plugin_error
     record['original_filename'] = previous.get('original_filename', item.filename)
     if result['status'] == 'skillable' and result.get('title'):
         try:

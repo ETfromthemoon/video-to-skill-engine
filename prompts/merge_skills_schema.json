@@ -1,0 +1,17 @@
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["slug", "description", "instructions_md", "sections", "removed"],
+  "properties": {
+    "slug": {"type": "string"},
+    "description": {"type": "string"},
+    "instructions_md": {"type": "string"},
+    "sections": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "additionalProperties": false, "required": ["title", "source_item_ids"],
+      "properties": {"title": {"type": "string"}, "source_item_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}}
+    }},
+    "removed": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["text", "reason"],
+      "properties": {"text": {"type": "string"}, "reason": {"type": "string"}}
+    }}
+  }
+}

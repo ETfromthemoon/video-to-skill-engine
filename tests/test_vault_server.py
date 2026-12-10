@@ -172,6 +172,54 @@ class VaultServerTests(unittest.TestCase):
         self.assertTrue(uninstall.call_args.kwargs["force"])
         self.assertEqual(entered, [True, True, True])
 
+    def test_plugin_actions_require_host_origin_and_csrf(self):
+        for action in ("plugin-approve", "plugin-reject-merge", "plugin-move"):
+            with self.subTest(action=action):
+                fields = {"token": self.app.token, "item_id": "ABC123", "action": action,
+                          "plugin_id": "crececonia-diseno", "sha256": "a" * 64, "category": "bandeja"}
+                body = urlencode(fields)
+                self.assertEqual(self.request("POST", "/action", body=body).status, 403)
+                self.assertEqual(self.request("POST", "/action", origin="http://attacker.test", body=body).status, 403)
+                self.assertEqual(self.request("POST", "/action", host="attacker.test",
+                                               origin="http://attacker.test", body=body).status, 403)
+                self.assertEqual(self.post(**{**fields, "token": "wrong"}).status, 403)
+
+    def test_plugin_actions_validate_fields_before_dispatch(self):
+        for fields in ({"action": "plugin-approve", "plugin_id": "crececonia-diseno", "sha256": "wrong"},
+                       {"action": "plugin-approve", "plugin_id": "../other", "sha256": "a" * 64},
+                       {"action": "plugin-approve", "plugin_id": "bandeja", "sha256": "a" * 64},
+                       {"action": "plugin-reject-merge", "plugin_id": "unknown"},
+                       {"action": "plugin-move", "category": "unknown"}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.post(**fields).status, 400)
+
+    def test_plugin_actions_use_worker_lock_and_forward_cas_move_and_discard(self):
+        entered = []
+
+        @contextmanager
+        def tracking_lock(**_kwargs):
+            entered.append(True)
+            yield True
+
+        with patch.object(vault_server, "worker_lock", tracking_lock), \
+             patch.object(vault_server, "plugins", create=True) as plugins, \
+             patch.object(vault_server.transitions, "discard", return_value="discarded") as discard:
+            self.assertEqual(self.post(action="plugin-approve", item_id="crececonia-diseno",
+                                       plugin_id="crececonia-diseno", sha256="a" * 64).status, 303)
+            self.wait_idle("crececonia-diseno")
+            plugins.approve.assert_called_once_with(self.app.config, "crececonia-diseno", "a" * 64)
+            self.assertEqual(self.post(action="plugin-reject-merge", plugin_id="crececonia-diseno").status, 303)
+            self.wait_idle()
+            plugins.reject_merge.assert_called_once_with(self.app.config, "crececonia-diseno", "ABC123")
+            self.assertEqual(self.post(action="plugin-move", category="bandeja").status, 303)
+            self.wait_idle()
+            plugins.move.assert_called_once_with(self.app.config, "ABC123", "bandeja")
+            self.assertEqual(self.post(action="discard", plugin_id="crececonia-diseno").status, 303)
+            self.wait_idle()
+            discard.assert_called_once_with("ABC123")
+            plugins.propose.assert_called_once_with(self.app.config, "crececonia-diseno")
+        self.assertEqual(entered, [True, True, True, True])
+
     def test_correction_forwards_intent_and_rejects_oversized_intent(self):
         self.assertEqual(self.post(action="correct", feedback="Falta el paso visual", intent="x" * 501).status, 400)
         with patch.object(vault_server, "process_inbox", return_value=(1, 0)) as process:

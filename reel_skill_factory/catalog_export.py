@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .core import DEFAULT_LIBRARY, WorkflowError
+from .core import DEFAULT_LIBRARY, Config, WorkflowError
 
 
 def _object(path: Path) -> dict:
@@ -151,6 +151,10 @@ def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) ->
                         value = metadata.get("classification")
                         classification = value if isinstance(value, dict) else None
                 entry["classification"] = classification
-        return {"schema_version": schema_version, "entries": entries}
+        result = {"schema_version": schema_version, "entries": entries}
+        if schema_version == 2:
+            from .plugins import list_plugins
+            result["plugins"] = list_plugins(Config(root, "base", 60, library_dir=library))
+        return result
     except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         raise WorkflowError(f"No se pudo exportar el catálogo privado: {exc}") from exc

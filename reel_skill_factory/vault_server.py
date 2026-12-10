@@ -14,12 +14,13 @@ from collections.abc import Callable
 from urllib.parse import parse_qs
 
 from .core import ROOT, Config, WorkflowError, configure_models, load_config
+from .classify import categories
 from .demo import read_demo, skill_revision
 from .fsutil import atomic_write_json
 from .library import draft_dir
 from .lifecycle import activate, evaluate, rename_installed
 from .vault import presentation, render_vault
-from . import transitions
+from . import plugins, transitions
 from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, retry_demo, worker_lock
 from .repair import WORKFLOW_ID, repair_context, launch_repair as run_repair, redact
 import contextlib
@@ -35,7 +36,9 @@ ACTIONS = {"evaluate": "Evaluando…", "activate": "Activando…",
            "correct": "Corrigiendo borrador y preparando nueva muestra…",
            "repair": "Codex está revisando el problema…", "demo": "Preparando demostración…", "rename": "Cambiando nombre de la skill instalada…",
            "discard": "Descartando…", "archive": "Archivando…", "restore": "Restaurando…",
-           "uninstall": "Desinstalando…", "reinstall": "Reinstalando…"}
+           "uninstall": "Desinstalando…", "reinstall": "Reinstalando…",
+           "plugin-approve": "Aprobando versión del plugin…",
+           "plugin-reject-merge": "Separando la skill fusionada…", "plugin-move": "Moviendo skill…"}
 MAX_INTENT_CHARS = 500
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
                     "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN"}
@@ -144,6 +147,15 @@ class VaultApp:
             return "Borrador corregido. Revisa la nueva demostración."
         # Every other action touches the draft, library or state: serialize with the worker.
         with worker_lock():
+            if action == "plugin-approve":
+                plugins.approve(self.config, form("plugin_id") or "", form("sha256") or "")
+                return "Versión del plugin aprobada en tu biblioteca."
+            if action == "plugin-reject-merge":
+                plugins.reject_merge(self.config, form("plugin_id") or "", item_id)
+                return "Fusión rechazada. Revisa la propuesta con la skill separada."
+            if action == "plugin-move":
+                plugins.move(self.config, item_id, form("category") or "")
+                return "Skill movida. Revisa las propuestas de las categorías afectadas."
             if action == "evaluate":
                 path = evaluate(self.config, item_id, form("scenario") or "", form("expected") or "")
                 return f"Prueba terminada: {path}. Revisa los archivos y el resultado."
@@ -159,6 +171,8 @@ class VaultApp:
                         + ", ".join(map(str, paths)))
             if action in {"discard", "archive", "restore"}:
                 state = getattr(transitions, action)(item_id)
+                if action == "discard" and form("plugin_id"):
+                    plugins.propose(self.config, form("plugin_id") or "")
                 return f"Listo: ahora está {transitions.LABELS[state]}."
             if action == "uninstall":
                 paths = transitions.uninstall(self.config, item_id, force=form("force") == "1")
@@ -189,6 +203,13 @@ def validate_form(data: dict[str, list[str]], token: str) -> tuple[str, str, Cal
         name = one("skill_name") or ""
         if len(name) > 48 or not SKILL_NAME.fullmatch(name):
             raise ValueError(400)
+    if ((action in {"plugin-approve", "plugin-reject-merge"} or "plugin_id" in data)
+            and one("plugin_id") not in categories() - {"bandeja"}):
+        raise ValueError(400)
+    if action == "plugin-approve" and not re.fullmatch(r"[a-f0-9]{64}", one("sha256") or ""):
+        raise ValueError(400)
+    if action == "plugin-move" and one("category") not in categories():
+        raise ValueError(400)
     return action, item_id, one
 
 
@@ -249,7 +270,7 @@ def make_handler(app: VaultApp) -> type[BaseHTTPRequestHandler]:
             except WorkflowError as exc:
                 state, error = {}, redact(exc)
             html = render_vault(state, JOBS_DIR, STATE_DIR, token=app.token, activity=app.activity.texts(),
-                                invocation=invocation, harness_label=label, workflow_error=error)
+                                invocation=invocation, harness_label=label, workflow_error=error, config=app.config)
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; frame-src 'self'; "
                                            "style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
