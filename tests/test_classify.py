@@ -104,18 +104,21 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(self.meta.read_bytes(), before)
         self.assertEqual(json.loads(output.getvalue())[0]["classification"]["category"], "crececonia-diseno")
 
-    def test_cli_all_apply_backfills_approved_metadata(self):
+    def test_cli_all_prefers_draft_and_classifies_once(self):
         approved = self.config.library_dir / "approved" / "sample"
         approved.mkdir(parents=True)
-        (approved / "SKILL.md").write_bytes(self.skill.read_bytes())
+        (approved / "SKILL.md").write_text("Approved copy", encoding="utf-8")
         (approved / "metadata.json").write_text('{"item_id":"ABC123","slug":"sample"}', encoding="utf-8")
         state = {"ABC123": {"status": "draft", "draft_path": str(self.skill)}}
         with patch.object(cli, "_load", return_value=self.config), patch.object(cli, "read_catalog_state", return_value=state), \
-             patch.object(cli, "worker_lock"), patch.object(core, "_model_json", return_value=self.answer), \
-             patch("sys.argv", ["engine", "classify", "--all", "--apply"]), redirect_stdout(io.StringIO()):
+             patch.object(cli, "worker_lock"), patch.object(core, "_model_json", return_value=self.answer) as model, \
+             patch("sys.argv", ["engine", "classify", "--all", "--apply"]), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(), 0)
         approved_meta = json.loads((approved / "metadata.json").read_text(encoding="utf-8"))
-        self.assertEqual(approved_meta["classification"]["category"], "crececonia-diseno")
+        self.assertNotIn("classification", approved_meta)
+        model.assert_called_once()
+        self.assertEqual(model.call_args.args[4]["skill_md"], self.skill.read_text(encoding="utf-8"))
+        self.assertEqual(len(json.loads(output.getvalue())), 1)
         self.assertEqual(self.metadata()["classification"]["category"], "crececonia-diseno")
 
     def test_worker_classification_error_keeps_draft(self):
@@ -143,3 +146,29 @@ class ClassificationTests(unittest.TestCase):
                             self.root / "jobs", self.root)
         self.assertIn("crececonia-web", html)
         self.assertIn("confianza 100%", html)
+
+    def test_cli_all_context_contains_each_item_once(self):
+        approved = self.config.library_dir / "approved" / "sample"
+        approved.mkdir(parents=True)
+        (approved / "SKILL.md").write_text("Approved copy", encoding="utf-8")
+        (approved / "metadata.json").write_text('{"item_id":"ABC123","slug":"sample"}', encoding="utf-8")
+        other = self.config.library_dir / "drafts" / "ZZZ"
+        other.mkdir(parents=True)
+        (other / "SKILL.md").write_text("Other skill", encoding="utf-8")
+        contexts = []
+
+        def model(*args, **kwargs):
+            contexts.append(json.loads(json.dumps(args[4]["classified_skills"])))
+            return self.answer
+
+        for apply in (False, True):
+            contexts.clear()
+            with self.subTest(apply=apply), patch.object(cli, "_load", return_value=self.config), \
+                 patch.object(cli, "read_catalog_state", return_value={}), patch.object(cli, "worker_lock"), \
+                 patch.object(core, "_model_json", side_effect=model) as mocked, \
+                 patch("sys.argv", ["engine", "classify", "--all"] + (["--apply"] if apply else [])), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(), 0)
+            self.assertEqual(mocked.call_count, 2)
+            entries = [item for members in contexts[-1].values() for item in members]
+            self.assertEqual([item["item_id"] for item in entries], ["ABC123"])

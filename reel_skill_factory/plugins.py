@@ -22,6 +22,9 @@ from .fsutil import atomic_write_bytes
 from .library import ITEM_ID, SLUG, write_json, write_text
 
 
+MERGE_THRESHOLD = 0.85
+
+
 def _hash(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
@@ -186,6 +189,17 @@ def _model(prompt: str, payload: dict) -> dict:
                                 payload, search=False, cache=False)
 
 
+def _merge_score(source: dict, group: list[dict]) -> float:
+    """Require the seed and reject any explicitly incompatible group member."""
+    ids = {member["item_id"] for member in group}
+    overlaps = [overlap for overlap in source["classification"].get("overlaps", [])
+                if overlap["item_id"] in ids]
+    if any(overlap["score"] < MERGE_THRESHOLD for overlap in overlaps):
+        return 0.0
+    return max((overlap["score"] for overlap in overlaps
+                if overlap["item_id"] == group[0]["item_id"]), default=0.0)
+
+
 def _groups(sources: list[dict], previous: list[dict], rejected: set[str]) -> list[list[dict]]:
     """Retain approved grouping, then fold candidates by explicit classifier overlap."""
     by_id = {source["item_id"]: source for source in sources}
@@ -205,9 +219,8 @@ def _groups(sources: list[dict], previous: list[dict], rejected: set[str]) -> li
         own = next((g for g in groups if source in g), None)
         if own is None or any(s["item_id"] in rejected for s in own):
             continue
-        targets = [(o["score"], g) for o in source["classification"].get("overlaps", [])
-                   for g in groups if g is not own and o["score"] >= .6
-                   and any(s["item_id"] == o["item_id"] for s in g)]
+        targets = [(score, g) for g in groups if g is not own
+                   and (score := _merge_score(source, g)) >= MERGE_THRESHOLD]
         if targets:
             max(targets, key=lambda target: target[0])[1].extend(own)
             groups.remove(own)
@@ -215,15 +228,13 @@ def _groups(sources: list[dict], previous: list[dict], rejected: set[str]) -> li
     while remaining:
         waiting_ids = {s["item_id"] for s in remaining}
         source = next((s for s in remaining if not any(
-            o["score"] >= .6 and o["item_id"] in waiting_ids - {s["item_id"]}
+            o["score"] >= MERGE_THRESHOLD and o["item_id"] in waiting_ids - {s["item_id"]}
             for o in s["classification"].get("overlaps", []))), remaining[0])
         remaining.remove(source)
         matches = []
         for group in groups:
-            ids = {s["item_id"] for s in group}
-            score = max((o["score"] for o in source["classification"].get("overlaps", [])
-                         if o["item_id"] in ids), default=0)
-            if score >= .6 and source["item_id"] not in rejected:
+            score = _merge_score(source, group)
+            if score >= MERGE_THRESHOLD and source["item_id"] not in rejected:
                 matches.append((score, group))
         if matches:
             max(matches, key=lambda match: match[0])[1].append(source)

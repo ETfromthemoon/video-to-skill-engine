@@ -95,7 +95,7 @@ class PluginTests(unittest.TestCase):
         self.draft()
         plugins.propose(self.config, PLUGIN)
         self.approve()
-        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .6}])
+        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .85}])
         proposal = plugins.propose(self.config, PLUGIN)
         member = proposal["members"][0]
         self.assertEqual(len(proposal["members"]), 1)
@@ -115,7 +115,7 @@ class PluginTests(unittest.TestCase):
         self.approve()
         self.draft("B", "contraste")
         old = plugins.propose(self.config, PLUGIN)
-        self.draft("C", "color", overlap=[{"item_id": "A", "score": .8}])
+        self.draft("C", "color", overlap=[{"item_id": "A", "score": .9}])
         with patch.object(core, "_model_json", return_value={"slug": "bad"}), self.assertRaises(WorkflowError):
             plugins.propose(self.config, PLUGIN)
         self.assertEqual(plugins.show(self.config, PLUGIN)["sha256"], old["sha256"])
@@ -204,7 +204,7 @@ class PluginTests(unittest.TestCase):
         self.draft()
         plugins.propose(self.config, PLUGIN)
         self.approve()
-        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .8}])
+        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .9}])
 
         def invalid(*args, **kwargs):
             answer = self.model(*args, **kwargs)
@@ -236,12 +236,12 @@ class PluginTests(unittest.TestCase):
 
     def test_new_source_merges_into_approved_synthesis(self):
         self.draft()
-        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .8}])
+        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .9}])
         plugins.propose(self.config, PLUGIN)
         self.approve()
         approved = (self.base / "skills" / "jerarquia" / "SKILL.md").read_bytes().decode()
         self.model_mock.reset_mock()
-        self.draft("C", "color", overlap=[{"item_id": "A", "score": .8}])
+        self.draft("C", "color", overlap=[{"item_id": "A", "score": .9}])
         plugins.propose(self.config, PLUGIN)
         merges = [call for call in self.model_mock.call_args_list if call.args[0] == "merge_skills.md"]
         self.assertEqual(len(merges), 1)
@@ -250,7 +250,7 @@ class PluginTests(unittest.TestCase):
     def test_pending_overlap_is_independent_of_lexical_id_order(self):
         self.draft("Z", "jerarquia")
         plugins.propose(self.config, PLUGIN)
-        self.draft("A", "contraste", overlap=[{"item_id": "Z", "score": .8}])
+        self.draft("A", "contraste", overlap=[{"item_id": "Z", "score": .9}])
         proposal = plugins.propose(self.config, PLUGIN)
         self.assertEqual(len(proposal["members"]), 1)
 
@@ -287,3 +287,43 @@ class PluginTests(unittest.TestCase):
         second = plugins.propose(self.config, PLUGIN)
         plugins.approve(self.config, PLUGIN, first["sha256"])
         self.assertEqual(plugins.show(self.config, PLUGIN)["sha256"], second["sha256"])
+
+
+class GroupingTests(unittest.TestCase):
+    @staticmethod
+    def source(item, **overlaps):
+        return {"item_id": item, "sha256": "new", "classification": {
+            "overlaps": [{"item_id": other, "score": score} for other, score in overlaps.items()]}}
+
+    def grouped(self, sources, previous=()):
+        return [[s["item_id"] for s in g] for g in plugins._groups(sources, list(previous), set())]
+
+    def test_chain_does_not_merge_without_seed_overlap(self):
+        self.assertEqual(self.grouped([self.source("A"), self.source("B", A=.9),
+                                       self.source("C", B=.9)]), [["A", "B"], ["C"]])
+
+    def test_threshold_and_explicit_member_disagreement(self):
+        for score, expected in ((.8, [["A"], ["B"]]), (.85, [["A", "B"]]), (.9, [["A", "B"]])):
+            with self.subTest(score=score):
+                self.assertEqual(self.grouped([self.source("A"), self.source("B", A=score)]), expected)
+        self.assertEqual(self.grouped([self.source("A"), self.source("B", A=.9),
+                                       self.source("C", A=.95, B=.8)]), [["A", "B"], ["C"]])
+
+    def test_best_seed_wins_over_best_other_member(self):
+        sources = [self.source("A"), self.source("B", A=.9), self.source("C"),
+                   self.source("D", A=.86, B=.99, C=.95)]
+        self.assertEqual(self.grouped(sources), [["A", "B"], ["C", "D"]])
+
+    def test_existing_correction_requires_destination_seed(self):
+        previous = [{"source_videos": [{"item_id": i} for i in ids],
+                     "source_revisions": {i: "old" if i == "C" else "new" for i in ids}}
+                    for ids in (("A", "B"), ("C", "D"))]
+        for overlaps in ({"B": .9}, {"A": .9, "B": .8}):
+            with self.subTest(overlaps=overlaps):
+                sources = [self.source("A"), self.source("B"), self.source("C", **overlaps), self.source("D")]
+                self.assertEqual(self.grouped(sources, previous), [["A", "B"], ["C", "D"]])
+
+    def test_approved_groups_are_preserved(self):
+        previous = [{"source_videos": [{"item_id": "A"}, {"item_id": "B"}],
+                     "source_revisions": {"A": "new", "B": "new"}}]
+        self.assertEqual(self.grouped([self.source("A"), self.source("B")], previous), [["A", "B"]])
