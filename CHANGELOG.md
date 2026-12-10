@@ -1,5 +1,9 @@
 # Cambios
 
+## Sin publicar — servidor único de la Bóveda
+
+- Puerto exclusivo en Windows y endpoint `/health` con validación de Host. La tarea programada comprueba la salud HTTP y registra el PID que responde para evitar servidores duplicados.
+
 ## Sin publicar — instalación de marketplaces
 
 - Marketplace nativo Codex `sergio-local` bajo HOME, separado del formato Claude `crececonia`; preservación de entradas ajenas y configuración.
