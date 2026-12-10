@@ -1,5 +1,9 @@
 # Cambios
 
+## Sin publicar — coherencia de dependencias
+
+- Prueba de coherencia entre los pines directos de `requirements.txt` y `requirements.lock`, con normalización de nombres y extras. Se ignoran los metadatos locales `*.egg-info/`.
+
 ## Sin publicar — servidor único de la Bóveda
 
 - Puerto exclusivo en Windows y endpoint `/health` con validación de Host. La tarea programada comprueba la salud HTTP y registra el PID que responde para evitar servidores duplicados.
