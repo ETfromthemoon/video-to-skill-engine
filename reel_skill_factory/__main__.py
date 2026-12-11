@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
-from .core import ROOT, Config, WorkflowError, configure_models, load_config
+from .core import ROOT, Config, InboxUnavailableError, WorkflowError, configure_models, load_config
+from .fsutil import atomic_write_json
 from .doctor import diagnose
 from .worker import ProcessOptions, print_status, process_inbox
 from .vault import write_vault
@@ -20,6 +23,32 @@ from .setup_config import configure
 from .worker import JOBS_DIR, STATE_DIR, load_state, worker_lock
 from .catalog_export import _state as read_catalog_state
 from . import transitions
+
+
+DRIVE_WAIT_LIMIT_SECONDS = 7200
+
+
+def _wait_for_drive(inbox: Path) -> int:
+    record_path = STATE_DIR / "drive-wait.json"
+    now = time.time()
+    first_missing = now
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if record["inbox"] == str(inbox):
+            first_missing = float(record["first_missing"])
+            if not math.isfinite(first_missing):
+                raise ValueError("fecha no finita")
+    except FileNotFoundError:
+        record = None
+    except (ValueError, TypeError, KeyError) as exc:
+        raise WorkflowError(f"Registro de espera de Drive inválido: {record_path}") from exc
+    if record is None or record["inbox"] != str(inbox):
+        atomic_write_json(record_path, {"inbox": str(inbox), "first_missing": first_missing})
+    if now - first_missing > DRIVE_WAIT_LIMIT_SECONDS:
+        since = datetime.fromtimestamp(first_missing, UTC).isoformat()
+        raise WorkflowError(f"La carpeta de Drive {inbox} falta desde {since}; se superó el límite de espera de 2 horas.")
+    print(f"Esperando Drive: la carpeta {inbox} aún no está disponible; se reintenta en el próximo ciclo.")
+    return 0
 
 
 def _load(path: Path) -> Config:
@@ -270,6 +299,11 @@ def main() -> int:
         _, failures = process_inbox(args.config, options)
         return 1 if failures else 0
     if args.command == "once":
+        try:
+            load_config(args.config)
+        except InboxUnavailableError as exc:
+            return _wait_for_drive(exc.inbox)
+        (STATE_DIR / "drive-wait.json").unlink(missing_ok=True)
         _, failures = process_inbox(args.config, ProcessOptions(retry_failed=args.retry_failed))
         return 1 if failures else 0
     config = _load(args.config)

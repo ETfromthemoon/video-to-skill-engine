@@ -1,5 +1,9 @@
 # Cambios
 
+## Sin publicar — espera de Drive
+
+- `once` espera sin error cuando falta la carpeta de Drive, conserva el inicio de la espera y falla si supera dos horas. Al reaparecer la carpeta, limpia el registro y continúa el procesamiento.
+
 ## Sin publicar — coherencia de dependencias
 
 - Prueba de coherencia entre los pines directos de `requirements.txt` y `requirements.lock`, con normalización de nombres y extras. Se ignoran los metadatos locales `*.egg-info/`.
