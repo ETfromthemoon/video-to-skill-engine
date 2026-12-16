@@ -16,11 +16,12 @@ class CatalogExportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / "engine"
+        base = Path(self.temp.name).resolve()
+        self.root = base / "engine"
         self.state = self.root / ".local-state"
         self.job = self.state / "jobs" / "video-example"
         self.job.mkdir(parents=True)
-        self.library = Path(self.temp.name) / "library"
+        self.library = base / "library"
         self.skill = self.library / "drafts" / "video-example" / "SKILL.md"
         self.skill.parent.mkdir(parents=True)
         self.skill.write_bytes(b"---\r\nname: example\r\n---\r\nApply the method.\r\n")
