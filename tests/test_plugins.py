@@ -15,7 +15,7 @@ class PluginTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.config = Config(self.root, "base", 60, library_dir=self.root / "library")
         self.base = self.config.library_dir / "plugins" / PLUGIN
         for name, value in (("STATE_DIR", self.root / "state"),

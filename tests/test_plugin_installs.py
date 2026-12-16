@@ -18,7 +18,7 @@ class PluginInstallTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.config = Config(self.root / "inbox", "base", 60, library_dir=self.root / "library")
         self.source = self.config.library_dir / "plugins" / PLUGIN
         self.codex = self.root / "codex-marketplace"

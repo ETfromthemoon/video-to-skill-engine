@@ -310,6 +310,24 @@ def _resolve_executable(command: list[str], env: dict[str, str] | None) -> list[
     return [found, *command[1:]] if found else command
 
 
+def _windows_job(process: subprocess.Popen) -> int | None:
+    """Group descendants before timeout, even where taskkill is denied."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    if job:
+        handle = getattr(process, "_handle", None)
+        if handle and kernel.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle)):
+            return job
+        kernel.CloseHandle(wintypes.HANDLE(job))
+    return None
+
+
 def _kill_tree(process: subprocess.Popen) -> None:
     """Kill a CLI and everything it spawned.
 
@@ -320,7 +338,7 @@ def _kill_tree(process: subprocess.Popen) -> None:
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True,
-                           check=False, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           check=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]
     except (OSError, subprocess.SubprocessError):
@@ -334,13 +352,21 @@ def _run_process(command: list[str], *, cwd: Path | None, input_text: str | None
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                start_new_session=os.name != "nt")
+    job = None
+    if sys.platform == "win32":
+        import ctypes
+        job = _windows_job(process)
     try:
         stdout, stderr = process.communicate(input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
-        _kill_tree(process)
+        if sys.platform != "win32" or not job or not ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(job), 1):
+            _kill_tree(process)
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.communicate(timeout=10)
         raise
+    finally:
+        if sys.platform == "win32" and job:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
