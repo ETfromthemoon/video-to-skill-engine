@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- La demo automática distingue entrada y salida, coteja citas literales por lección del vídeo y muestra los veredictos en la Bóveda. Los vacíos de cobertura o evidencia requieren revisión.
+
 - Las correcciones conservan el slug del miembro aprobado del plugin. Si falta, se usa el nombre de activación y luego el slug del borrador. Así el plugin mantiene el miembro aunque el modelo sugiera otro nombre.
 
 ## Sin publicar — espera de Drive

@@ -10,9 +10,59 @@ from reel_skill_factory import demo
 
 
 class DemoTests(unittest.TestCase):
+    def test_lesson_reviews(self):
+        output = "Precio visible en la tarjeta."
+        one = {"lesson_id": "L1", "passed": True, "applicable": True, "reason": "Visible",
+               "evidence": [{"field": "sample_output_md", "quote": "Precio visible"}]}
+        two = dict(one, lesson_id="L2")
+        excluded = dict(two, applicable=False, passed=False, reason="Solo para pedidos")
+
+        def judge(checks, sample="Diseña una tarjeta", ids=("L1", "L2")):
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                skill = root / "SKILL.md"
+                skill.write_text("Tarjetas", encoding="utf-8")
+                case = dict(proof_kind="document", scenario="Una tarjeta para el café",
+                            expected="Mostrar el precio del café", sample_input_md=sample,
+                            sample_output_md=output, preview_html="", motion_stages=[], checklist=[], limitations=[])
+                review = dict(verdict="pass", summary="OK", evidence=[], gaps=[], checks=checks)
+                lessons = [{"id": key, "point": "Mostrar precio"} for key in ids]
+                with patch.object(demo, "_model_json", side_effect=[case, review]):
+                    path = demo.create_demo(skill, root / "job", {"source_map": {"lessons": lessons}})
+                return json.loads(path.read_text(encoding="utf-8"))["judgment"]
+
+        for bad in ([], [two, two], [two, dict(two, lesson_id="L3")], [dict(two, passed=False)],
+                    [dict(two, evidence=[{"field": "sample_output_md", "quote": "Inventada"}])],
+                    [dict(two, evidence=[{"field": "sample_input_md", "quote": "Diseña"}])],
+                    [dict(excluded, reason=" ")], [dict(excluded, passed=True)]):
+            with self.subTest(bad=bad):
+                result = judge([one, *bad])
+                self.assertEqual(result["verdict"], "review")
+                self.assertIn("L3" if len(bad) == 2 and bad[-1] != two else "L2", str(result["gaps"]))
+                if len(bad) == 1:
+                    self.assertFalse(result["checks"][1]["passed"])
+        result = judge([one, two])
+        self.assertEqual(result["verdict"], "pass")
+        self.assertTrue(all(c["anchored"] and c["passed"] for c in result["checks"]))
+        self.assertEqual(judge([one, two], output.replace(" ", "   "))["verdict"], "review")
+        result = judge([one, excluded])
+        self.assertEqual(result["verdict"], "pass")
+        self.assertEqual(result["excluded"][0]["lesson_id"], "L2")
+        self.assertTrue(judge([dict(excluded, lesson_id="L1"), excluded])["gaps"])
+        result = judge([], ids=())
+        self.assertEqual(result["verdict"], "pass")
+        self.assertIn("sin criterios del vídeo", result["limitations"])
+
+    def test_legacy_demo(self):
+        with tempfile.TemporaryDirectory() as temp:
+            job = Path(temp).resolve()
+            old = {"revision": "abc", "status": "ready", "judgment": {"verdict": "pass"}}
+            (job / "auto-demo.json").write_text(json.dumps(old), encoding="utf-8")
+            self.assertEqual(demo.read_demo(job, "abc"), old)
+
     def test_creates_versioned_private_demo_and_reviews_coverage(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             skill = root / "private" / "SKILL.md"
             skill.parent.mkdir()
             skill.write_text("---\nname: example\n---\nApply the lesson.\n", encoding="utf-8")
@@ -20,6 +70,7 @@ class DemoTests(unittest.TestCase):
             generated = {"proof_kind": "interface_static", "motion_stages": [],
                          "scenario": "Diseña una tarjeta de café con precio y botón.",
                          "expected": "Debe mostrar jerarquía, precio y botón legible.",
+                         "sample_input_md": "Create a panel for a cafe.",
                          "sample_output_md": "Una tarjeta concreta con precio visible y botón destacado.",
                          "preview_html": "<html><body><h1>Café</h1></body></html>",
                          "checklist": ["Jerarquía"], "limitations": ["Sin navegador"]}
@@ -38,12 +89,13 @@ class DemoTests(unittest.TestCase):
 
     def test_pass_with_gaps_is_downgraded_to_review(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             skill = root / "SKILL.md"
             skill.write_text("A skill", encoding="utf-8")
             generated = {"proof_kind": "document", "motion_stages": [],
                          "scenario": "Create a concrete example task.",
                          "expected": "Show one specific observable result.",
+                         "sample_input_md": "Create a panel for a cafe.",
                          "sample_output_md": "A complete example result with enough detail.",
                          "preview_html": "", "checklist": [], "limitations": []}
             review = {"verdict": "pass", "summary": "Some criteria are unverified",
@@ -54,12 +106,13 @@ class DemoTests(unittest.TestCase):
 
     def test_active_html_is_not_exposed_as_preview(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             skill = root / "SKILL.md"
             skill.write_text("A skill", encoding="utf-8")
             generated = {"proof_kind": "interface_static", "motion_stages": [],
                          "scenario": "Create a specific example task.",
                          "expected": "Show one observable result in the output.",
+                         "sample_input_md": "Create a panel for a cafe.",
                          "sample_output_md": "A specific result with enough detail to judge.",
                          "preview_html": "<html><body><script>alert(1)</script></body></html>",
                          "checklist": [], "limitations": []}
@@ -72,11 +125,12 @@ class DemoTests(unittest.TestCase):
 
     def test_motion_requires_observed_frames_and_cannot_pass_without_them(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             skill = root / "SKILL.md"
             skill.write_text("Animate the transition", encoding="utf-8")
             generated = {"proof_kind": "interface_static", "scenario": "Rediseña un panel con movimiento.",
                          "expected": "El panel cambia de estado en tres momentos observables.",
+                         "sample_input_md": "Create a panel for a cafe.",
                          "sample_output_md": "Panel con entrada, desplazamiento y estado final.",
                          "preview_html": "<html><style>@keyframes enter{to{opacity:1}}</style><body>Panel</body></html>",
                          "motion_stages": ["Inicio", "Desarrollo", "Final"],
@@ -93,11 +147,12 @@ class DemoTests(unittest.TestCase):
 
     def test_motion_review_retries_once_with_observed_gaps(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             skill = root / "SKILL.md"
             skill.write_text("Animate the view", encoding="utf-8")
             generated = {"proof_kind": "interface_motion", "scenario": "Transforma un panel entre vistas.",
                          "expected": "Tres estados de navegación y composición observables.",
+                         "sample_input_md": "Create a panel for a cafe.",
                          "sample_output_md": "Vista inicial, transición y vista final terminada.",
                          "preview_html": "<html><style>@keyframes enter{to{opacity:1}}</style><body>Panel</body></html>",
                          "motion_stages": ["Inicio", "Cambio", "Final"], "checklist": [], "limitations": []}
@@ -121,7 +176,7 @@ class DemoTests(unittest.TestCase):
 
     def test_motion_capture_freezes_css_timeline_at_three_instants(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             pages = []
 
             def fake_run(command, **_kwargs):

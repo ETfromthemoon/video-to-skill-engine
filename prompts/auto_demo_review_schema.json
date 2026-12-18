@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "evidence", "gaps", "checks"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["pass", "review"]},
+    "summary": {"type": "string"},
+    "evidence": {"type": "array", "items": {"type": "string"}},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lesson_id", "applicable", "passed", "reason", "evidence"],
+        "properties": {
+          "lesson_id": {"type": "string"},
+          "applicable": {"type": "boolean"},
+          "passed": {"type": "boolean"},
+          "reason": {"type": "string"},
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["field", "quote"],
+              "properties": {
+                "field": {"type": "string", "enum": ["scenario", "sample_input_md", "sample_output_md", "motion_stages"]},
+                "quote": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "gaps": {"type": "array", "items": {"type": "string"}}
+  }
+}
