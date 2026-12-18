@@ -1,4 +1,5 @@
 {
+  "brand_profile": null,
   "inbox_dir": "PATH_TO_SYNCED_DRIVE_FOLDER",
   "whisper_model": "base",
   "review_whisper_model": null,

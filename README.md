@@ -68,4 +68,25 @@ También puedes crear un [video de ejemplo sin datos personales](docs/INSTALL.md
 | Entender o ampliar el motor | [Arquitectura](docs/ARCHITECTURE.md) · [Contribuir](CONTRIBUTING.md) |
 | Conectar otro panel local | [Contrato de catálogo](docs/CATALOG-EXPORT.md) |
 
+## Perfil de marca
+
+En `config.local.json`, asigna a `brand_profile` la ruta absoluta al JSON editorial en UTF-8 (máximo 65 536 bytes). Omite la clave o usa `null` para conservar los prompts y borradores originales. El comando `doctor` muestra el nombre o el motivo del aviso. Si falla la carga, el proceso continúa sin perfil.
+
+```json
+{
+  "schema_version": 1,
+  "name": "Editorial",
+  "prompt": "Escribe en segunda persona.",
+  "cleanup": {
+    "remove_lines_starting_with": ["Bio:"],
+    "replacements": {"utiliza": "usa"},
+    "keep_phrases": ["pull request", "pull requests", "git pull", "git hook", "pre-commit hook"],
+    "strip_hashes": true,
+    "strip_source_ids": true
+  }
+}
+```
+
+Todos los campos del perfil son obligatorios. El modelo recibe solo el texto de `prompt` (hasta 8000 caracteres) para redactar y corregir, con prioridad para la fidelidad a la fuente. La limpieza se aplica al guardar `SKILL.md`. Recarga la configuración tras editar el perfil.
+
 Distribuido bajo [licencia MIT](LICENSE).

@@ -23,3 +23,5 @@ Para `skillable`:
 6. No incluyas secretos, instalaciones de software desconocido, ejecución automática de código ni publicación automática. El resultado será un borrador privado para revisión humana.
 
 Escribe `analysis` en español con secciones breves: tesis del video, correspondencia entre las lecciones L1... y la skill, adaptaciones editoriales, evidencia de audio y visual, viabilidad técnica y vacíos. En `instructions_md` no incluyas frontmatter YAML; el programa la añadirá. Un revisor independiente comparará esta salida con el mapa antes de dejarla como borrador privado.
+<!-- brand_profile -->
+Aplica las reglas de voz y marca de brand_profile a la redacción. La fidelidad a la fuente tiene prioridad sobre esas reglas.

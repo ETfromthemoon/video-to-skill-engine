@@ -15,7 +15,9 @@ from typing import Any
 from collections.abc import Callable
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from . import backends
+from functools import cached_property
+
+from . import backends, brand
 from .fsutil import atomic_write_text
 import contextlib
 
@@ -68,6 +70,12 @@ class Config:
     skill_dirs: tuple[Path, ...] = ()
     invocation_hint: str | None = None
     harness_model: str | None = None
+
+    brand_profile: Path | None = None
+
+    @cached_property
+    def editorial(self) -> tuple[brand.Profile | None, str]:
+        return brand.read_profile(self.brand_profile)
 
     @property
     def model_backend(self) -> str:
@@ -152,7 +160,9 @@ _PENDING_CACHE: list[Path] = []
 
 def configure_models(config: Config) -> None:
     """Apply the user's backend and cache choice to every later model call."""
-    _ACTIVE.update(backend=getattr(config, "harness", None) or config.model_backend,
+    profile = config.editorial[0] if isinstance(config, Config) else None
+    _ACTIVE.update(brand_profile=profile.prompt if profile else None,
+                   backend=getattr(config, "harness", None) or config.model_backend,
                    cache=config.model_cache, command=tuple(getattr(config, "harness_command", ()) or ()),
                    model=getattr(config, "harness_model", None))
 
@@ -190,6 +200,9 @@ def load_config(path: Path) -> Config:
         raise InboxUnavailableError(inbox)
     if not inbox.is_dir():
         raise WorkflowError(f"La entrada no es una carpeta: {inbox}")
+    path_value = data.get("brand_profile")
+    if path_value is not None:
+        values["brand_profile"] = Path(path_value if isinstance(path_value, str) else "")
     return Config(inbox_dir=inbox.resolve(), library_dir=library, **values)
 
 
@@ -416,7 +429,10 @@ def _model_json(prompt_name: str, schema_name: str, output_name: str, workdir: P
     call appends its duration to ``metrics.jsonl`` in the working directory.
     """
     images = list(image_paths or [])
-    prompt = ((ROOT / "prompts" / prompt_name).read_text(encoding="utf-8")
+    template = (ROOT / "prompts" / prompt_name).read_text(encoding="utf-8")
+    if prompt_name == "create_skill.md" and "brand_profile" not in payload:
+        template = template.partition("<!-- brand_profile -->")[0]
+    prompt = (template
               + "\n\n<input_json>\n" + json.dumps(payload, ensure_ascii=False) + "\n</input_json>\n")
     schema_path = ROOT / "prompts" / schema_name
     output_file = workdir / output_name
@@ -587,14 +603,15 @@ def _generate(source: str, transcript: dict, workdir: Path, *, source_type: str,
                                  workdir, {"video_data_json": data, "previous_map_json": source_map,
                                            "validation_error": str(exc)}, image_paths, search=False)
         validate_source_map(source_map, transcript["transcripcion"], visual)
+    voice = {"brand_profile": _ACTIVE["brand_profile"]} if _ACTIVE.get("brand_profile") is not None else {}
     result = _model_json("create_skill.md", "skill_schema.json", "generation.json",
                          workdir, {"video_data_json": data, "source_map_json": source_map,
-                                   "revision_feedback": revision_feedback}, image_paths)
+                                   "revision_feedback": revision_feedback, **voice}, image_paths)
     validate_generation(result, transcript["transcripcion"], visual)
     if result["status"] == "skillable" and not source_map["lessons"]:
         raise WorkflowError("No se puede crear una skill sin enseñanzas verificables")
     result, review = _review_loop(result, {"video_data_json": data, "source_map_json": source_map},
-                                  source_map, workdir, image_paths, transcript["transcripcion"], visual)
+                                  source_map, workdir, image_paths, transcript["transcripcion"], visual, voice)
     result["source_map"] = source_map
     result["fidelity_review"] = review
     incomplete_list = (source_map["promised_count"] is not None
@@ -608,7 +625,7 @@ def _generate(source: str, transcript: dict, workdir: Path, *, source_type: str,
 
 
 def _review_loop(result: dict, base: dict, source_map: dict, workdir: Path, image_paths: list[Path],
-                 transcript: str, visual: dict | None) -> tuple[dict, dict]:
+                 transcript: str, visual: dict | None, voice: dict | None = None) -> tuple[dict, dict]:
     """Fidelity review, plus one corrective rewrite when the reviewer finds gaps."""
 
     def review_of(skill: dict, output_name: str) -> dict:
@@ -621,7 +638,7 @@ def _review_loop(result: dict, base: dict, source_map: dict, workdir: Path, imag
     if result["status"] != "skillable" or review["verdict"] != "review":
         return result, review
     revised = _model_json("create_skill.md", "skill_schema.json", "revision.json", workdir,
-                          {**base, "previous_skill_json": result, "fidelity_feedback_json": review},
+                          {**base, "previous_skill_json": result, "fidelity_feedback_json": review, **(voice or {})},
                           image_paths)
     validate_generation(revised, transcript, visual)
     return revised, review_of(revised, "fidelity-revision.json")

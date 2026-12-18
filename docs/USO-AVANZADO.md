@@ -189,6 +189,12 @@ Codex puede editar el código del workflow y ejecutar pruebas; no hace commit, p
 
 Los enlaces de Threads todavía no se descargan automáticamente. Para esos casos, guarda el video `.mp4` o `.mov` en la carpeta de entrada; el análisis visual funciona también sin audio.
 
+## Excepciones del perfil de marca
+
+En el [perfil v1](../README.md#perfil-de-marca), `cleanup.keep_phrases` es obligatorio. Usa una lista de cadenas con texto o `[]` si no hay excepciones. Las frases se comparan literalmente por palabras completas, sin distinguir mayúsculas, y conservan su escritura original al aplicar `replacements`.
+
+Con `"keep_phrases": ["git hook"]` y `"replacements": {"hook": "gancho"}`, «Git hook y hook» queda como «Git hook y gancho». Incluye singular y plural por separado.
+
 ## Privacidad y límites
 
 El agente de código elegido recibe la transcripción, OCR y frames seleccionados para analizar el video. La bóveda solo responde a peticiones con cabecera `Host` `127.0.0.1:8766` o `localhost:8766`, lo que bloquea ataques de DNS rebinding desde otras webs. El repositorio compartido contiene únicamente código, prompts genéricos, documentación y pruebas. La biblioteca privada se guarda fuera de él; `.local-state/` y `config.local.json` están ignorados. No subas manualmente videos, transcripciones ni bibliotecas personales a un repositorio público. La licencia MIT cubre el código original, no concede derechos sobre videos de terceros.
