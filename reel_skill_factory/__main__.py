@@ -58,6 +58,36 @@ def _load(path: Path) -> Config:
     return config
 
 
+def correction_result(config_path: Path, item_id: str, feedback: str, intent: str | None, *, no_wait: bool) -> dict:
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+
+    from . import actions, worker
+
+    valid = bool(actions.ITEM_ID.fullmatch(item_id))
+    result = dict(ok=False, action="correct", item_id=item_id if valid else None,
+                  message="", revision_sha256=None, status=None)
+    try:
+        if not valid:
+            raise WorkflowError("ID inválido")
+        if not 10 <= len(feedback.strip()) <= 2000:
+            raise WorkflowError("Se requiere un comentario de 10 a 2000 caracteres")
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            _load(config_path)
+            message = actions.correct(config_path, item_id, feedback, intent, no_wait=no_wait)
+            record = worker.load_state().get(item_id, {})
+            result["status"] = record.get("status")
+            draft = record.get("draft_path")
+            if draft and Path(draft).is_file():
+                result["revision_sha256"] = hashlib.sha256(Path(draft).read_bytes()).hexdigest()
+            result.update(ok=True, message=message)
+    except Exception as exc:
+        if isinstance(exc, actions.CorrectionError):
+            result["status"] = exc.status
+        result["message"] = actions.public_error(exc) if isinstance(exc, WorkflowError) else "Error al corregir el borrador"
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Videos de Instagram, YouTube o TikTok a skills privadas revisables")
     parser.add_argument("--config", type=Path, default=ROOT / "config.local.json")
@@ -83,6 +113,13 @@ def main() -> int:
     retry.add_argument("--intent", help="para qué quieres la skill; llega al prompt de generación")
     status = sub.add_parser("status", help="muestra resultados y rutas de revisión")
     status.add_argument("item_id", nargs="?")
+    action = sub.add_parser("action", help="ejecuta una acción de la bóveda")
+    correction = action.add_subparsers(required=True).add_parser("correct")
+    correction.add_argument("item_id")
+    correction.add_argument("--feedback", default="")
+    correction.add_argument("--intent")
+    correction.add_argument("--json", action="store_true", help="JSON (predeterminado)")
+    correction.add_argument("--no-wait", action="store_true")
     catalog = sub.add_parser("export-catalog", help="exporta metadatos privados de la bóveda, solo lectura")
     catalog.add_argument("--json", action="store_true", help="JSON estructurado (formato predeterminado)")
     catalog.add_argument("--schema-version", type=int, choices=(1, 2, 3), default=1)
@@ -150,6 +187,10 @@ def main() -> int:
     synchronize.add_argument("--target", type=Path, action="append", help="carpeta de skills del agente")
     sub.add_parser("watch", help="vigila la carpeta mientras este proceso esté abierto")
     args = parser.parse_args()
+    if args.command == "action":
+        response = correction_result(args.config, args.item_id, args.feedback, args.intent, no_wait=args.no_wait)
+        print(json.dumps(response))
+        return 0 if response["ok"] else 1
     if args.command == "export-catalog":
         from .catalog_export import export_catalog
         print(json.dumps(export_catalog(ROOT, args.config, schema_version=args.schema_version), ensure_ascii=True, sort_keys=True))

@@ -23,7 +23,8 @@ from .library import draft_dir
 from .lifecycle import activate, evaluate, rename_installed
 from .vault import presentation, render_vault
 from . import plugins, transitions
-from .worker import JOBS_DIR, STATE_DIR, ProcessOptions, load_state, process_inbox, retry_demo, worker_lock
+from .actions import ITEM_ID, correct
+from .worker import JOBS_DIR, STATE_DIR, load_state, retry_demo, worker_lock
 from .repair import WORKFLOW_ID, repair_context, launch_repair as run_repair, redact
 import contextlib
 
@@ -32,7 +33,6 @@ MAX_FORM_BYTES = 10_000
 MAX_IMAGE_BYTES = 2_000_000
 MAX_PREVIEW_CHARS = 60_000
 MAX_ACTIVITY_ENTRIES = 200
-ITEM_ID = re.compile(r"[A-Za-z0-9_-]+")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 ACTIONS = {"evaluate": "Evaluando…", "activate": "Activando…",
            "correct": "Corrigiendo borrador y preparando nueva muestra…",
@@ -139,14 +139,7 @@ class VaultApp:
         if action == "demo":
             return f"Demostración preparada: {retry_demo(self.config, item_id)}"
         if action == "correct":
-            # process_inbox takes the worker lock itself.
-            _, failures = process_inbox(self.config_path, ProcessOptions(
-                target_id=item_id, refresh_draft=True, feedback=form("feedback"),
-                task_intent=(form("intent") or "").strip() or None))
-            if failures:
-                record = load_state().get(item_id, {})
-                raise WorkflowError(record.get("retry_error") or record.get("error") or "No se pudo corregir")
-            return "Borrador corregido. Revisa la nueva demostración."
+            return correct(self.config_path, item_id, form("feedback"), form("intent"))
         # Every other action touches the draft, library or state: serialize with the worker.
         with worker_lock():
             if action == "plugin-approve":
