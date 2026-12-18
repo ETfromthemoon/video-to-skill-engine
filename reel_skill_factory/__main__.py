@@ -85,7 +85,7 @@ def main() -> int:
     status.add_argument("item_id", nargs="?")
     catalog = sub.add_parser("export-catalog", help="exporta metadatos privados de la bóveda, solo lectura")
     catalog.add_argument("--json", action="store_true", help="JSON estructurado (formato predeterminado)")
-    catalog.add_argument("--schema-version", type=int, choices=(1, 2), default=1)
+    catalog.add_argument("--schema-version", type=int, choices=(1, 2, 3), default=1)
     classify = sub.add_parser("classify", help="clasifica skills privadas")
     classify.add_argument("item_id", nargs="?")
     classify.add_argument("--all", action="store_true", help="incluye borradores y aprobadas sin clasificación vigente")

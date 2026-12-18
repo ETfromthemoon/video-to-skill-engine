@@ -29,8 +29,12 @@ def _hash(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _json_hash(value: object) -> str:
+def canonical_json_sha256(value: object) -> str:
     return _hash(json.dumps(value, sort_keys=True, ensure_ascii=False).encode())
+
+
+def _json_hash(value: object) -> str:
+    return canonical_json_sha256(value)
 
 
 def _safe(path: Path) -> None:

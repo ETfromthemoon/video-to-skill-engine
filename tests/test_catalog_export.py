@@ -45,6 +45,61 @@ class CatalogExportTests(unittest.TestCase):
     def export(self):
         return export_catalog(self.root, self.config)
 
+    def test_legacy_bytes(self):
+        # Pre-v3 snapshots with only temporary paths made portable.
+        for version, expected in enumerate((
+            "09832fbc46f95a4d70a563db5d120e3db9028af2bbfde99df10e8fb36d5489b8",
+            "07a228c97031a7c4571403b098d47ae15bc4d7ef365be17789c9e3a89d0fc12e",
+        ), 1):
+            data = export_catalog(self.root, self.config, schema_version=version)
+            paths = data["entries"][0]["paths"]
+            for key, path in paths.items():
+                if path:
+                    paths[key] = Path(path).relative_to(Path(self.temp.name).resolve()).as_posix()
+            self.assertEqual(hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest(), expected)
+
+    def test_v3_contract(self):
+        from reel_skill_factory.classify import taxonomy
+
+        plugin = self.library / "plugins" / "crececonia-diseno"
+        plugin.mkdir(parents=True)
+        member = dict(slug="example", item_id="z", sha256="abc", merge_item_ids=["a"])
+        lock = {"version": "1.0.0", "members": [{**member, "source_revisions": {"z": "abc", "a": "def"},
+                                                "source_videos": [{"item_id": "z"}, {"item_id": "a"}]}]}
+        self.write(plugin / "plugin.lock.json", lock)
+        receipt = dict(version="1.0.0", document_sha256="doc",
+                       lock_sha256=hashlib.sha256(json.dumps(lock, sort_keys=True).encode()).hexdigest())
+        self.write(plugin / "approval.json", receipt)
+        for version in (10, 2):
+            folder = self.library / "history" / "video-example" / f"v{version}"
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_bytes(b"old\r\n")
+        before = self.snapshot()
+        data = export_catalog(self.root, self.config, schema_version=3)
+        self.assertEqual(data["taxonomy"], taxonomy()["categories"])
+        self.assertIn("bandeja", [c["id"] for c in data["taxonomy"]])
+        first, second = data["plugins"][:2]
+        self.assertEqual(first["label"], "Diseño")
+        self.assertEqual(first["approval"], dict(receipt, lock_verified=True))
+        self.assertEqual(first["approved_members"], [dict(member, source_item_ids=["a", "z"])])
+        self.assertIsNone(second["approval"])
+        self.assertEqual(second["approved_members"], [])
+        self.assertEqual(data["entries"][0]["revisions"],
+                         [dict(version=n, sha256=hashlib.sha256(b"old\r\n").hexdigest()) for n in (2, 10)])
+        self.assertEqual(self.snapshot(), before)
+        self.write(plugin / "approval.json", dict(receipt, lock_sha256="wrong"))
+        self.assertFalse(export_catalog(self.root, self.config, schema_version=3)["plugins"][0]["approval"]["lock_verified"])
+
+    def test_v3_unreadable(self):
+        folder = self.library / "plugins" / "crececonia-diseno"
+        folder.mkdir(parents=True)
+        (folder / "plugin.lock.json").write_bytes(b"{")
+        self.skill.write_bytes(b"\xff")
+        data = export_catalog(self.root, self.config, schema_version=3)
+        self.assertTrue(data["plugins"][0]["warnings"])
+        self.assertTrue(data["entries"][0]["warnings"])
+        self.assertEqual(data["entries"][0]["revisions"], [])
+
     def test_legacy_export_does_not_mutate_or_migrate_and_hashes_exact_bytes(self):
         before = self.snapshot()
         result = self.export()
@@ -162,6 +217,7 @@ class CatalogExportTests(unittest.TestCase):
                    "confidence": .9, "revision_sha256": hashlib.sha256(self.skill.read_bytes()).hexdigest()}})
         self.assertEqual(run(), baseline)
         self.assertEqual(run("--schema-version", "1"), baseline)
+        self.assertEqual(json.loads(run("--schema-version", "3"))["schema_version"], 3)
         upgraded = json.loads(run("--schema-version", "2"))
         self.assertEqual(upgraded["schema_version"], 2)
         self.assertEqual(upgraded["entries"][0]["classification"]["category"], "crececonia-web")

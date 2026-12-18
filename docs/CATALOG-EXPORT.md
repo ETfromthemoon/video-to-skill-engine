@@ -1,5 +1,13 @@
 # Catálogo privado para integraciones locales
 
+## Versión 3
+
+`export-catalog --schema-version 3 --json` conserva los campos de la versión 2 y añade `taxonomy` con `id`, `label` y `description` en el orden de `prompts/taxonomy.json`. Incluye `bandeja`, que sigue fuera de `plugins`.
+
+Cada plugin añade `label`, `approval` y `approved_members`. Sin recibo, `approval` es `null`. Con recibo incluye `version`, `lock_sha256`, `document_sha256` y `lock_verified`, que compara el SHA-256 del JSON canónico del lock con el del recibo. Cada miembro del lock aporta `slug`, `item_id`, `sha256`, `source_item_ids` ordenados y `merge_item_ids`. Sin lock la lista queda vacía.
+
+Cada entrada añade `revisions`, ordenada por versión numérica, con `version` y el `sha256` de los bytes de `history/<id>/vN/SKILL.md`. Sin historial devuelve `[]`. Los archivos auxiliares ilegibles generan `warnings` en la entrada, el plugin o la raíz según corresponda.
+
 ## Plugins en versión 2
 
 La raíz de `export-catalog --schema-version 2 --json` incluye además `plugins`. Hay una entrada por categoría de la taxonomía excepto `bandeja`:
