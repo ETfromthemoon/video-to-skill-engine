@@ -8,6 +8,7 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 from .core import DEFAULT_LIBRARY, Config, WorkflowError
 
@@ -253,7 +254,7 @@ def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) ->
                 entry["classification"] = classification
                 if schema_version == 3:
                     entry["revisions"] = _history(library, entry)
-        result = {"schema_version": schema_version, "entries": entries}
+        result: dict[str, Any] = {"schema_version": schema_version, "entries": entries}
         if schema_version == 2:
             from .plugins import list_plugins
             result["plugins"] = list_plugins(Config(root, "base", 60, library_dir=library))
