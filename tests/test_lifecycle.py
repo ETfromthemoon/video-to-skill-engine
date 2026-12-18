@@ -167,12 +167,28 @@ class PrivateLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "modificada"):
             lifecycle.sync_approved(library_dir=self.config.library_dir, targets=[target_root])
 
+    def test_correction_prefers_activation_over_draft(self):
+        self.job.mkdir(parents=True)
+        activation = self.job / "activation.json"
+        metadata = self.draft / "metadata.json"
+        for expected in ("example", "installed", "installed"):
+            if expected == "installed":
+                activation.write_text('{"name":"installed"}', encoding="utf-8")
+            result = {"slug": "changed", "title": "New", "description": "Useful sample skill",
+                      "instructions_md": "New steps.", "analysis": "Analysis", "evidence": [], "technical_sources": []}
+            path = save_draft(self.config, "ABC123", "source", result, update=True)
+            self.assertEqual(json.loads(metadata.read_text(encoding="utf-8"))["slug"], expected)
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines()[1], f"name: {expected}")
+            if activation.exists():
+                metadata.unlink()
+
     def test_save_draft_never_writes_to_shared_checkout(self):
         result = {"slug": "example", "title": "Example", "description": "A useful sample skill",
                   "instructions_md": "Do the task.", "analysis": "A detailed analysis of the source.",
                   "evidence": [], "technical_sources": []}
         fresh = save_draft(self.config, "NEW123", "source", result)
         self.assertTrue(fresh.is_file())
+        self.assertEqual(json.loads((fresh.parent / "metadata.json").read_text(encoding="utf-8"))["slug"], "example")
         self.assertTrue((fresh.parent / "source.md").is_file())
         self.assertTrue((fresh.parent / "metadata.json").is_file())
         with self.assertRaisesRegex(WorkflowError, "borrador distinto"):

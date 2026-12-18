@@ -261,6 +261,26 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(saved["status"], "needs_review")
         self.assertIn("No hay una transcripción guardada", saved["retry_error"])
 
+    def test_correction_keeps_slug_in_draft_and_result(self):
+        self.config.editorial = (None, "")
+        self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")
+        job = self.jobs / "ABC123"
+        job.mkdir(parents=True)
+        worker._save_transcript(job, self.transcript(), "base")
+        result = self.result("skillable") | {
+            "slug": "original", "title": "Old", "description": "Useful sample skill",
+            "instructions_md": "Steps.", "evidence": [], "technical_sources": [],
+        }
+        path = worker.save_draft(self.config, "ABC123", "source", result)
+        worker._save_current(job, self.transcript(), result, "base")
+        worker.save_state({"ABC123": {"status": "draft", "draft_path": str(path)}})
+        with patch.object(worker, "generate", return_value=result | {"slug": "changed", "title": "New"}):
+            options = ProcessOptions(target_id="ABC123", refresh_draft=True, feedback="Revisar el primer paso")
+            self.assertEqual(worker.process_inbox(self.root / "config.json", options), (1, 0))
+        for file in (path.parent / "metadata.json", job / "result.json"):
+            data = json.loads(file.read_text(encoding="utf-8"))
+            self.assertEqual((data["slug"], data["title"]), ("original", "New"))
+
     def test_refresh_draft_uses_saved_evidence_and_preserves_previous_result(self):
         self.make_old("reel.txt", b"https://www.instagram.com/reel/ABC123/")
         self.jobs.joinpath("ABC123").mkdir(parents=True)
