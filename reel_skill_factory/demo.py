@@ -102,7 +102,7 @@ def motion_evidence_ready(job_dir: Path, demo: dict | None) -> bool:
         return False
     try:
         shots = [job_dir / name for name in names
-                 if isinstance(name, str) and re.fullmatch(r"motion-[a-f0-9]{16}-[0-2]\.png", name)]
+                 if isinstance(name, str) and re.fullmatch(r"motion-[a-f0-9]{16}-(?:file-)?[0-2]\.png", name)]
         return len(shots) == 3 and all(shot.is_file() and shot.stat().st_size <= 2_000_000 for shot in shots) \
             and len({hashlib.sha256(shot.read_bytes()).digest() for shot in shots}) >= 2
     except OSError:
@@ -176,10 +176,17 @@ def anchor_checks(demo: dict, judgment: dict, lessons: list) -> tuple[list[dict]
     return checks, excluded, gaps
 
 
-def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
-                prior_feedback: dict | None = None) -> Path:
+def create_demo(draft_path: Path, job_dir: Path, result: dict) -> Path:
     skill = draft_path.read_text(encoding="utf-8")
-    revision = skill_revision(draft_path)
+    history = generate_demo(skill, job_dir, result, draft=True)
+    path = job_dir / "auto-demo.json"
+    atomic_write_json(path, json.loads(history.read_text(encoding="utf-8")))
+    return path
+
+
+def generate_demo(skill: str, job_dir: Path, result: dict, *, draft: bool = False,
+                  prior_feedback: dict | None = None) -> Path:
+    revision = hashlib.sha256(skill.encode()).hexdigest()
     raw_map = result.get("source_map")
     source_map: dict = raw_map if isinstance(raw_map, dict) else {}
     payload = {"skill": skill, "description": result.get("description", ""),
@@ -245,22 +252,22 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
             review["gaps"].append(motion_gap)
         saved_shots = []
         for index, shot in enumerate(screenshots):
-            destination = job_dir / f"motion-{revision[:16]}-{index}.png"
+            marker = "" if draft else "file-"
+            destination = job_dir / f"motion-{revision[:16]}-{marker}{index}.png"
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(shot, destination)
             saved_shots.append(destination.name)
     output = {"status": "ready", "mode": "generated_demo", "revision": revision,
               "generated_at": datetime.now(UTC).isoformat(), **demo,
               "motion_screenshots": saved_shots, "judgment": review}
-    path = job_dir / "auto-demo.json"
     history = job_dir / "demos"
     history.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(history / f"{revision[:16]}.json", output)
+    path = history / f"{revision[:16]}.json"
     atomic_write_json(path, output)
     if (kind == "interface_motion" and screenshots and review["verdict"] == "review"
             and prior_feedback is None):
         try:
-            return create_demo(draft_path, job_dir, result, prior_feedback={
+            return generate_demo(skill, job_dir, result, draft=draft, prior_feedback={
                 "scenario": demo["scenario"], "summary": review["summary"],
                 "gaps": review["gaps"][:8]})
         except (WorkflowError, OSError, ValueError):

@@ -63,13 +63,18 @@ Para probar un borrador en estado `draft` o recuperar una prueba en `demo_proces
 
 ```sh
 python -m reel_skill_factory action test ITEM_ID --expected-revision SHA256 --json
+python -m reel_skill_factory action test ITEM_ID --skill-file RUTA --json
 ```
 
-La acción espera el bloqueo del trabajador con límite y devuelve siempre JSON. Ambos indicadores son opcionales. Si indicas el SHA-256 de los bytes de SKILL.md y cambió el borrador, la prueba se cancela antes de llamar al modelo. El código 1 indica error. El código 0 indica que terminó la demo, incluso si requiere revisión.
+La acción espera el bloqueo del trabajador con límite y devuelve JSON aunque omitas `--json`. Por defecto prueba el borrador (`tested="draft"`). Si indicas el SHA-256 de los bytes de SKILL.md y cambió el borrador, la prueba se cancela antes de llamar al modelo. El código 1 indica error. El código 0 indica que terminó la demo, incluso si requiere revisión.
+
+Con `--skill-file` (`tested="file"`) se prueba el archivo completo en UTF-8, hasta 200 KB, eliminando el BOM inicial y normalizando CRLF y CR a LF. El item debe existir y no estar descartado. Conserva su estado. Combinar esta opción con `--expected-revision` produce un error de argumentos (código 2).
+
+El contexto procede de `jobs/ITEM_ID/result.json`. Para un miembro fusionado del plugin aprobado se reúnen las lecciones de todas las `source_videos` de su `plugin.lock.json`. Cada ID pasa a ser `ITEM_ID:ID_LECCION` con el ID del vídeo de origen. En ambos modos `fidelity_verdict` es una cadena o `null`. Solo se usa el veredicto del borrador si el texto probado coincide con él tras normalizarlo.
 
 Consulta `status` para decidir si pasó. Se exige `verdict=pass`. En interfaces estáticas también se exige `preview_html` no vacío tras filtrar contenido activo y externo, porque solo se generan capturas para movimiento. En movimiento se comprueban tres capturas con al menos dos imágenes distintas. Si falta evidencia visual, aparece «falta prueba visual» en `gaps` y el estado es `needs_review`. La demo no aprueba la skill ni la ejecuta en un proyecto real.
 
-El JSON incluye entrada, salida, pasos, citas por lección y exclusiones. `revision_sha256` identifica los bytes y `normalized_revision` normaliza los saltos de línea. Cada prueba actualiza `auto-demo.json` y conserva la última demo de cada revisión en `jobs/ITEM_ID/demos/<primeros 16 caracteres del hash normalizado>.json`. El catálogo v3 marca la evidencia desactualizada como `stale` y consulta ese historial para las versiones aprobadas.
+El JSON incluye entrada, salida, pasos, citas por lección y exclusiones. `revision_sha256` identifica los bytes originales y `normalized_revision` el texto probado. Ambos modos conservan la última demo de cada revisión en `jobs/ITEM_ID/demos/<primeros 16 caracteres del hash normalizado>.json`. Solo el modo borrador actualiza `auto-demo.json`. Las capturas del archivo usan `motion-<rev16>-file-<índice>.png`. El catálogo v3 marca la evidencia desactualizada como `stale` y consulta ese historial para las versiones aprobadas.
 
 Para importar una revisión local de Recursos, usa el SHA-256 de los bytes del borrador que revisaste en la Bóveda.
 
