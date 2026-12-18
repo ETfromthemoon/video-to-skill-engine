@@ -8,6 +8,7 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 from .core import DEFAULT_LIBRARY, Config, WorkflowError
 
@@ -70,8 +71,24 @@ def _revision(path: str | None) -> tuple[str | None, str | None]:
     return hashlib.sha256(content).hexdigest(), hashlib.sha256(normalized.encode()).hexdigest()
 
 
-def _entry(source_id: str, record: dict, state_dir: Path, library: Path) -> dict:
+def _entry(source_id: str, record: dict, state_dir: Path, library: Path, *, v3: bool = False) -> dict:
     warnings: list[str] = []
+
+    def read_skill(path: Path | None, folder: str):
+        if not path or not path.is_absolute():
+            return None, None, None
+        try:
+            if v3 and not path.resolve().is_relative_to(library.resolve()):
+                warnings.append(f"outside_library:{folder}")
+                return None, None, None
+            skill = _file(path, library / folder)
+            return skill, *_revision(skill)
+        except (OSError, ValueError):
+            if not v3:
+                raise
+            warnings.append(f"unreadable:{folder}/SKILL.md")
+            return None, None, None
+
     valid_id = bool(re.fullmatch(r"[A-Za-z0-9_-]+", source_id))
     job = state_dir / "jobs" / source_id if valid_id else None
     if job and not job.resolve().is_relative_to((state_dir / "jobs").resolve()):
@@ -81,13 +98,12 @@ def _entry(source_id: str, record: dict, state_dir: Path, library: Path) -> dict
     demo = _artifact(job / "auto-demo.json", warnings) if job else {}
     activation = _artifact(job / "activation.json", warnings) if job else {}
     draft = Path(record.get("draft_path") or library / "drafts" / source_id / "SKILL.md") if valid_id else None
-    skill = _file(draft, library / "drafts") if draft and draft.is_absolute() and draft.name == "SKILL.md" else None
-    revision, normalized_revision = _revision(skill)
+    skill, revision, normalized_revision = read_skill(draft if draft and draft.name == "SKILL.md" else None, "drafts")
     if draft and not skill:
         warnings.append("draft_missing_or_outside_library")
     approved_path = activation.get("approved")
-    approved = _file(Path(approved_path), library / "approved") if isinstance(approved_path, str) and Path(approved_path).is_absolute() else None
-    approved_revision, approved_normalized = _revision(approved)
+    approved, approved_revision, approved_normalized = read_skill(
+        Path(approved_path) if isinstance(approved_path, str) else None, "approved")
     approval_verified = bool(approved_normalized and activation.get("sha256") == approved_normalized)
     fidelity = result.get("fidelity_review")
     fidelity = fidelity if isinstance(fidelity, dict) else {}
@@ -127,6 +143,91 @@ def _entry(source_id: str, record: dict, state_dir: Path, library: Path) -> dict
     }
 
 
+def _history(library: Path, entry: dict) -> list[dict]:
+    from .plugins import _safe
+
+    item = entry["source_id"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", item):
+        return []
+    folder = library / "history" / item
+    try:
+        _safe(folder)
+        versions = list(folder.iterdir())
+    except FileNotFoundError:
+        return []
+    except (WorkflowError, OSError):
+        entry["warnings"].append("unreadable:history")
+        return []
+    revisions = []
+    for version in versions:
+        if not re.fullmatch(r"v[0-9]+", version.name):
+            continue
+        path = version / "SKILL.md"
+        try:
+            _safe(path)
+            revisions.append({"version": int(version.name[1:]), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        except (WorkflowError, OSError, ValueError):
+            entry["warnings"].append(f"unreadable:history/{version.name}/SKILL.md")
+    return sorted(revisions, key=lambda revision: revision["version"])
+
+
+def _plugin(library: Path, category: dict) -> dict:
+    from .plugins import _safe, canonical_json_sha256
+
+    plugin_id = category["id"]
+    if not re.fullmatch(r"[a-z0-9_-]+", plugin_id):
+        raise ValueError("Invalid plugin ID")
+    folder = library / "plugins" / plugin_id
+    warnings = []
+
+    def read(name):
+        path = folder / name
+        try:
+            _safe(path)
+            return _object(path)
+        except FileNotFoundError:
+            return None
+        except (WorkflowError, OSError, ValueError):
+            warnings.append(f"unreadable:{name}")
+            return None
+
+    lock = read("plugin.lock.json")
+    receipt = read("approval.json")
+    approval = None
+    if receipt is not None:
+        approval = {key: receipt.get(key) for key in ("version", "lock_sha256", "document_sha256")}
+        approval["lock_verified"] = lock is not None and canonical_json_sha256(lock) == approval["lock_sha256"]
+    approved = []
+    ids = set()
+    members = (lock or {}).get("members", [])
+    if not isinstance(members, list):
+        warnings.append("invalid:members")
+        members = []
+    for member in members:
+        try:
+            videos = {video["item_id"] for video in member.get("source_videos", [])}
+            sources = set(member.get("source_revisions", {}).keys()) | videos
+            if not all(isinstance(source, str) for source in sources):
+                raise ValueError
+            approved.append({"slug": member["slug"], "item_id": member["item_id"], "sha256": member["sha256"],
+                             "source_item_ids": sorted(sources), "merge_item_ids": member.get("merge_item_ids", [])})
+            ids.update(videos or sources)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            warnings.append("invalid:member")
+    proposal = folder / "proposal" / "proposal.json"
+    try:
+        _safe(proposal)
+        pending = proposal.is_file()
+    except (WorkflowError, OSError):
+        warnings.append("unreadable:proposal.json")
+        pending = False
+    result = {"id": plugin_id, "version": (lock or {}).get("version"), "members": sorted(ids),
+              "pending_proposal": pending, "label": category["label"], "approval": approval, "approved_members": approved}
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
 def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) -> dict:
     """Return private metadata; never migrate state, invoke models or write artifacts."""
     try:
@@ -136,10 +237,10 @@ def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) ->
             raise ValueError("library_dir must be absolute")
         state_dir = root / ".local-state"
         state = _state(state_dir)
-        if schema_version not in (1, 2):
+        if schema_version not in (1, 2, 3):
             raise ValueError("Unsupported schema version")
-        entries = [_entry(key, record, state_dir, library) for key, record in sorted(state.items())]
-        if schema_version == 2:
+        entries = [_entry(key, record, state_dir, library, v3=schema_version == 3) for key, record in sorted(state.items())]
+        if schema_version >= 2:
             for entry in entries:
                 classification = None
                 for skill in (entry["paths"]["skill"], entry["paths"]["approved_skill"]):
@@ -151,10 +252,22 @@ def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) ->
                         value = metadata.get("classification")
                         classification = value if isinstance(value, dict) else None
                 entry["classification"] = classification
-        result = {"schema_version": schema_version, "entries": entries}
+                if schema_version == 3:
+                    entry["revisions"] = _history(library, entry)
+        result: dict[str, Any] = {"schema_version": schema_version, "entries": entries}
         if schema_version == 2:
             from .plugins import list_plugins
             result["plugins"] = list_plugins(Config(root, "base", 60, library_dir=library))
+        elif schema_version == 3:
+            from .classify import taxonomy
+            result.update(taxonomy=[], plugins=[])
+            try:
+                for category in taxonomy()["categories"]:
+                    result["taxonomy"].append({key: category[key] for key in ("id", "label", "description")})
+                    if category["id"] != "bandeja":
+                        result["plugins"].append(_plugin(library, category))
+            except (OSError, KeyError, TypeError, ValueError):
+                result["warnings"] = ["unreadable:taxonomy.json"]
         return result
     except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         raise WorkflowError(f"No se pudo exportar el catálogo privado: {exc}") from exc

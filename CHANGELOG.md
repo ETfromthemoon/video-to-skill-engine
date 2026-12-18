@@ -2,6 +2,8 @@
 
 ## Sin publicar — espera de Drive
 
+- `export-catalog --schema-version 3` añade taxonomía, aprobaciones y miembros de plugins e historial de revisiones en modo de solo lectura.
+
 - `once` espera sin error cuando falta la carpeta de Drive, conserva el inicio de la espera y falla si supera dos horas. Al reaparecer la carpeta, limpia el registro y continúa el procesamiento.
 
 ## Sin publicar — coherencia de dependencias
