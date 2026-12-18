@@ -6,6 +6,8 @@
 
 ## Sin publicar — espera de Drive
 
+- `action import-revision` incorpora revisiones externas con control de SHA-256, historial y propuesta de plugin pendiente de aprobación, sin regenerar la skill.
+
 - `action correct --json` permite al panel editorial corregir borradores y consultar su SHA-256 con la opción `--no-wait`.
 
 - Perfil de marca opcional para redactar, corregir y limpiar borradores, con diagnóstico en `doctor`.

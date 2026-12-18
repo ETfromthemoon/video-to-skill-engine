@@ -114,7 +114,14 @@ def main() -> int:
     status = sub.add_parser("status", help="muestra resultados y rutas de revisión")
     status.add_argument("item_id", nargs="?")
     action = sub.add_parser("action", help="ejecuta una acción de la bóveda")
-    correction = action.add_subparsers(required=True).add_parser("correct")
+    actions_parser = action.add_subparsers(required=True, dest="action")
+    importer = actions_parser.add_parser("import-revision")
+    importer.add_argument("item_id")
+    importer.add_argument("--skill-file", type=Path, required=True)
+    importer.add_argument("--expected-revision", required=True)
+    importer.add_argument("--origin", default="")
+    importer.add_argument("--json", action="store_true", help="JSON (predeterminado)")
+    correction = actions_parser.add_parser("correct")
     correction.add_argument("item_id")
     correction.add_argument("--feedback", default="")
     correction.add_argument("--intent")
@@ -188,7 +195,16 @@ def main() -> int:
     sub.add_parser("watch", help="vigila la carpeta mientras este proceso esté abierto")
     args = parser.parse_args()
     if args.command == "action":
-        response = correction_result(args.config, args.item_id, args.feedback, args.intent, no_wait=args.no_wait)
+        if args.action == "import-revision":
+            from contextlib import redirect_stderr, redirect_stdout
+            from io import StringIO
+            from . import actions
+
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                response = actions.import_revision(args.config, args.item_id, args.skill_file,
+                                                   args.expected_revision, args.origin)
+        else:
+            response = correction_result(args.config, args.item_id, args.feedback, args.intent, no_wait=args.no_wait)
         print(json.dumps(response))
         return 0 if response["ok"] else 1
     if args.command == "export-catalog":

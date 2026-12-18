@@ -338,6 +338,14 @@ class InboxTests(unittest.TestCase):
                 self.root / "config.json", ProcessOptions(target_id="ABC123")), (1, 0))
         self.assertNotIn("invalid.txt", worker.load_state())
 
+    def test_worker_lock_wait_timeout(self):
+        with worker.worker_lock(), patch.object(time, "monotonic", side_effect=[0, 1, 600]), \
+                patch.object(time, "sleep", side_effect=[None]) as sleep:
+            with self.assertRaisesRegex(WorkflowError, "La Bóveda está ocupada; inténtalo más tarde"), \
+                    worker.worker_lock(wait=True):
+                self.fail("lock acquired twice")
+            sleep.assert_called_once()
+
     def test_worker_lock_rejects_second_process(self):
         with worker.worker_lock(), self.assertRaises(WorkflowError), worker.worker_lock():
             pass
