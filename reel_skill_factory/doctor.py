@@ -168,6 +168,8 @@ def diagnose(config_path: Path, *, preinstall: bool = False, sample_url: str | N
     if config_path.is_file():
         try:
             config = load_config(config_path)
+            profile, detail = config.editorial
+            report("AVISO" if config.brand_profile and not profile else "OK", "Perfil de marca", detail)
             report("OK", "Carpeta Drive", str(config.inbox_dir))
             report("OK", "Biblioteca privada", str(config.library_dir))
             report("OK", "Whisper de revisión", config.review_whisper_model or "desactivado")

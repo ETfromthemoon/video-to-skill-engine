@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+from .brand import clean
 from .core import Config, WorkflowError, skill_markdown, source_markdown
 from .fsutil import atomic_write_json, atomic_write_text
 
@@ -38,7 +39,7 @@ def save_draft(config: Config, item_id: str, source: str, result: dict, *, updat
     slug = result["slug"]
     if not SLUG.fullmatch(slug):
         raise WorkflowError("Nombre de skill inválido")
-    skill = skill_markdown(slug, result)
+    skill = clean(skill_markdown(slug, result), config.editorial[0])
     source_text = source_markdown(source, result)
     skill_path = location / "SKILL.md"
     if skill_path.exists() and skill_path.read_text(encoding="utf-8") != skill and not update:
