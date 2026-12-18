@@ -49,6 +49,7 @@ class ProcessOptions:
     refresh_draft: bool = False
     feedback: str | None = None
     task_intent: str | None = None
+    no_wait: bool = False
 
 
 # Config of the current process, so the static vault shows the configured harness invocation.
@@ -411,8 +412,10 @@ def process_inbox(config_path: Path, options: ProcessOptions | None = None) -> t
         configure_models(config)
     count = failures = 0
     found_target = False
-    with worker_lock(skip_if_busy=not options.target_id) as acquired:
+    with worker_lock(skip_if_busy=options.no_wait or not options.target_id) as acquired:
         if not acquired:
+            if options.no_wait:
+                raise WorkflowError("Procesador ocupado")
             print("Otro procesamiento está en curso; esta pasada se omite", flush=True)
             return 0, 0
         state = load_state()

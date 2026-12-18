@@ -2,6 +2,8 @@
 
 ## Sin publicar — espera de Drive
 
+- `action correct --json` permite al panel editorial corregir borradores y consultar su SHA-256 con la opción `--no-wait`.
+
 - Perfil de marca opcional para redactar, corregir y limpiar borradores, con diagnóstico en `doctor`.
 
 - `export-catalog --schema-version 3` añade taxonomía, aprobaciones y miembros de plugins e historial de revisiones en modo de solo lectura.

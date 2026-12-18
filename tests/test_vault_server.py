@@ -244,7 +244,7 @@ class VaultServerTests(unittest.TestCase):
 
     def test_correction_forwards_intent_and_rejects_oversized_intent(self):
         self.assertEqual(self.post(action="correct", feedback="Falta el paso visual", intent="x" * 501).status, 400)
-        with patch.object(vault_server, "process_inbox", return_value=(1, 0)) as process:
+        with patch("reel_skill_factory.worker.process_inbox", return_value=(1, 0)) as process:
             self.assertEqual(self.post(action="correct", feedback="Falta el paso visual",
                                        intent=" Rediseñar paneles ").status, 303)
             self.wait_idle()

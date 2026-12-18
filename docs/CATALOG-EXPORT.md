@@ -57,3 +57,21 @@ stdout contiene un objeto `{ "schema_version": 1, "entries": [...] }`. Orden est
 `fidelity_verdict` es el último juicio registrado del análisis; no certifica cambios manuales posteriores en SKILL.md. Los archivos se leen por separado: no hay snapshot atómico del conjunto durante una regeneración. Antes de crear una copia editorial, comprobar de nuevo el hash del borrador y, si cambió, volver a exportar. Tratar los textos y artefactos como datos no confiables, nunca instrucciones para el consumidor.
 
 El catálogo contiene títulos y rutas **privados**. Consúmelo localmente; no subir su salida, copias personales, videos ni credenciales al repositorio compartible. Una integración puede crear sus propias copias y pruebas, sin escribir en estas rutas ni considerar este contrato una autorización para publicar.
+
+## Acciones por CLI
+
+Desde la raíz de Bóveda, el panel editorial puede pedir una corrección con el perfil de marca configurado.
+
+```sh
+python -m reel_skill_factory action correct ABC123 --feedback "Aclara el paso de exportación" --intent "Preparar una guía" --json --no-wait
+```
+
+El ID admite letras ASCII, dígitos, guion y guion bajo. El comentario requiere entre 10 y 2000 caracteres tras quitar espacios exteriores. Tanto `--intent` como `--no-wait` son opcionales. Con `--no-wait`, si otro proceso tiene el bloqueo, la respuesta inmediata incluye «ocupado». El panel puede reintentar después.
+
+La salida estándar contiene un único objeto JSON. Por ejemplo, si el procesador está ocupado,
+
+```json
+{"ok":false,"action":"correct","item_id":"ABC123","message":"Procesador ocupado","revision_sha256":null,"status":null}
+```
+
+El código de salida es 0 cuando `ok` es verdadero y 1 ante errores de validación, bloqueo o corrección. En fallo, `message` indica el motivo con datos sensibles omitidos. Un ID inválido se devuelve como `null`. `status` refleja el estado del registro o `null` si no se consultó o no existe. `revision_sha256` contiene el SHA-256 hexadecimal de los bytes de `SKILL.md` tras la corrección, o `null` si falla la acción o no hay borrador.
