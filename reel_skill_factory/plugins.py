@@ -116,6 +116,16 @@ def _member_slugs(lock: dict) -> dict[str, str]:
             for source in member["source_videos"]}
 
 
+def approved_member_sources(config: Config, item_id: str) -> list[str]:
+    if (config.library_dir / "plugins").is_dir():
+        for _, _, lock in _plugin_locks(config):
+            for member in lock.get("members", []):
+                ids = [video["item_id"] for video in member["source_videos"]]
+                if item_id in ids:
+                    return list(dict.fromkeys(ids))
+    return [item_id]
+
+
 def approved_member_slug(config: Config, item_id: str) -> str | None:
     if not (config.library_dir / "plugins").is_dir():
         return None

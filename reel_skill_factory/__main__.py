@@ -117,7 +117,9 @@ def main() -> int:
     actions_parser = action.add_subparsers(required=True, dest="action")
     test = actions_parser.add_parser("test")
     test.add_argument("item_id")
-    test.add_argument("--expected-revision")
+    test_input = test.add_mutually_exclusive_group()
+    test_input.add_argument("--expected-revision")
+    test_input.add_argument("--skill-file", type=Path)
     test.add_argument("--json", action="store_true", help="JSON (predeterminado)")
     importer = actions_parser.add_parser("import-revision")
     importer.add_argument("item_id")
@@ -206,7 +208,7 @@ def main() -> int:
 
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                 if args.action == "test":
-                    response = actions.test_demo(args.config, args.item_id, args.expected_revision)
+                    response = actions.test_demo(args.config, args.item_id, args.expected_revision, args.skill_file)
                 else:
                     response = actions.import_revision(args.config, args.item_id, args.skill_file,
                                                        args.expected_revision, args.origin)
