@@ -115,6 +115,10 @@ def main() -> int:
     status.add_argument("item_id", nargs="?")
     action = sub.add_parser("action", help="ejecuta una acción de la bóveda")
     actions_parser = action.add_subparsers(required=True, dest="action")
+    test = actions_parser.add_parser("test")
+    test.add_argument("item_id")
+    test.add_argument("--expected-revision")
+    test.add_argument("--json", action="store_true", help="JSON (predeterminado)")
     importer = actions_parser.add_parser("import-revision")
     importer.add_argument("item_id")
     importer.add_argument("--skill-file", type=Path, required=True)
@@ -195,14 +199,17 @@ def main() -> int:
     sub.add_parser("watch", help="vigila la carpeta mientras este proceso esté abierto")
     args = parser.parse_args()
     if args.command == "action":
-        if args.action == "import-revision":
+        if args.action in ("import-revision", "test"):
             from contextlib import redirect_stderr, redirect_stdout
             from io import StringIO
             from . import actions
 
             with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-                response = actions.import_revision(args.config, args.item_id, args.skill_file,
-                                                   args.expected_revision, args.origin)
+                if args.action == "test":
+                    response = actions.test_demo(args.config, args.item_id, args.expected_revision)
+                else:
+                    response = actions.import_revision(args.config, args.item_id, args.skill_file,
+                                                       args.expected_revision, args.origin)
         else:
             response = correction_result(args.config, args.item_id, args.feedback, args.intent, no_wait=args.no_wait)
         print(json.dumps(response))

@@ -123,3 +123,35 @@ def public_error(exc: Exception) -> str:
     message = redact(exc)
     # Paths can contain spaces. Omit the rest of the line from the first path.
     return re.sub(r"(?:[A-Za-z]:[\\/]|[\\/]|\.{1,2}[\\/]).*", "[ruta omitida]", message)
+
+
+def test_demo(config_path: Path, item_id: str, expected_revision: str | None = None) -> dict:
+    from .demo import demo_evidence
+
+    valid = bool(ITEM_ID.fullmatch(item_id))
+    response = dict(ok=False, action="test", item_id=item_id if valid else None)
+    try:
+        if not valid:
+            raise WorkflowError("ID inválido")
+        config = worker.load_config(config_path)
+        worker.configure_models(config)
+        with worker.worker_lock(wait=True):
+            path, draft, result = worker.retry_demo_locked(config, item_id, expected_revision)
+            sha = hashlib.sha256(draft.read_bytes()).hexdigest()
+            data = json.loads(path.read_text(encoding="utf-8"))
+            evidence = demo_evidence(path.parent, data)
+        label = {"document": "documento", "code": "código", "interface_static": "interfaz estática",
+                 "interface_motion": "interfaz en movimiento"}[data["proof_kind"]]
+        fidelity = result.get("fidelity_review")
+        return dict(ok=True, action="test", item_id=item_id, message="Demo completada",
+                    revision_sha256=sha, normalized_revision=data["revision"],
+                    verdict=data["judgment"]["verdict"], summary=evidence.pop("demo_summary"),
+                    demo=dict(scenario=data["scenario"], input=data["sample_input_md"],
+                              output=data["sample_output_md"], expected=data["expected"],
+                              steps=data["motion_stages"] or data["checklist"]),
+                    fidelity_verdict=fidelity.get("verdict") if isinstance(fidelity, dict) else None,
+                    proof_source="vault_demo_review",
+                    proof_scope=f"Demo automática de {label} revisada por un modelo independiente con citas "
+                                "cotejadas; no es una ejecución en un proyecto real.", **evidence)
+    except Exception as exc:
+        return dict(response, message=public_error(exc))

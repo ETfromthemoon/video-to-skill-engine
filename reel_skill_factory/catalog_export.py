@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import DEFAULT_LIBRARY, Config, WorkflowError
+from .demo import demo_evidence
 
 
 def _object(path: Path) -> dict:
@@ -118,6 +119,14 @@ def _entry(source_id: str, record: dict, state_dir: Path, library: Path, *, v3: 
         "result": _file(job / "result.json", job) if job else None,
         "approved_skill": approved,
     }
+    matches = bool(normalized_revision and demo.get("revision") == normalized_revision)
+    extra = {}
+    if v3:
+        if matches and job:
+            extra = demo_evidence(job, demo)
+        else:
+            extra = dict(status="stale", demo_summary=None, gaps=[], checks=[], excluded=[],
+                         motion_evidence=False, proof_kind=None)
     return {
         "source_id": source_id,
         "title": str(result.get("title") or record.get("filename") or source_id),
@@ -137,13 +146,14 @@ def _entry(source_id: str, record: dict, state_dir: Path, library: Path, *, v3: 
             "demo_status": demo.get("status"),
             "demo_verdict": judgment.get("verdict"),
             "proof_kind": demo.get("proof_kind"),
-            "demo_matches_revision": bool(normalized_revision and demo.get("revision") == normalized_revision),
+            "demo_matches_revision": matches,
+            **extra,
         },
         "warnings": warnings,
     }
 
 
-def _history(library: Path, entry: dict) -> list[dict]:
+def _history(library: Path, entry: dict, jobs: Path) -> list[dict]:
     from .plugins import _safe
 
     item = entry["source_id"]
@@ -165,7 +175,17 @@ def _history(library: Path, entry: dict) -> list[dict]:
         path = version / "SKILL.md"
         try:
             _safe(path)
-            revisions.append({"version": int(version.name[1:]), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+            sha, normalized = _revision(str(path))
+            activation = _artifact(version / "activation.json", entry["warnings"])
+            revision: dict = dict(version=int(version.name[1:]), sha256=sha, demo_verdict=None,
+                                  status=None, accepted_gaps=activation.get("accepted_gaps"))
+            job = jobs / item
+            if normalized and (job / "demos").resolve().is_relative_to(jobs.resolve() / item):
+                demo = _artifact(job / "demos" / f"{normalized[:16]}.json", entry["warnings"])
+                judgment = demo.get("judgment")
+                if demo.get("revision") == normalized and isinstance(judgment, dict):
+                    revision.update(demo_verdict=judgment.get("verdict"), status=demo_evidence(job, demo)["status"])
+            revisions.append(revision)
         except (WorkflowError, OSError, ValueError):
             entry["warnings"].append(f"unreadable:history/{version.name}/SKILL.md")
     return sorted(revisions, key=lambda revision: revision["version"])
@@ -253,7 +273,7 @@ def export_catalog(root: Path, config_path: Path, *, schema_version: int = 1) ->
                         classification = value if isinstance(value, dict) else None
                 entry["classification"] = classification
                 if schema_version == 3:
-                    entry["revisions"] = _history(library, entry)
+                    entry["revisions"] = _history(library, entry, state_dir / "jobs")
         result: dict[str, Any] = {"schema_version": schema_version, "entries": entries}
         if schema_version == 2:
             from .plugins import list_plugins

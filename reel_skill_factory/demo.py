@@ -253,6 +253,9 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
               "generated_at": datetime.now(UTC).isoformat(), **demo,
               "motion_screenshots": saved_shots, "judgment": review}
     path = job_dir / "auto-demo.json"
+    history = job_dir / "demos"
+    history.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(history / f"{revision[:16]}.json", output)
     atomic_write_json(path, output)
     if (kind == "interface_motion" and screenshots and review["verdict"] == "review"
             and prior_feedback is None):
@@ -264,3 +267,34 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
             # Keep the first reviewable result if automatic repair fails.
             return path
     return path
+
+
+def read_demo_history(job_dir: Path) -> list[dict]:
+    entries = []
+    for path in (job_dir / "demos").glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            continue
+        if isinstance(data, dict) and data.get("status") == "ready" and path.stem == str(data.get("revision"))[:16]:
+            entries.append(data)
+    return sorted(entries, key=lambda entry: str(entry.get("generated_at", "")))
+
+
+def demo_evidence(job: Path, data: dict) -> dict:
+    review = data.get("judgment")
+    review = review if isinstance(review, dict) else {}
+    kind = data.get("proof_kind")
+    motion = motion_evidence_ready(job, data) if review else False
+    html = data.get("preview_html")
+    # Static demos persist only the preview filtered by create_demo.
+    missing = (kind == "interface_motion" and not motion) or (
+        kind == "interface_static" and not (isinstance(html, str) and html.strip()))
+    gaps = list(review["gaps"]) if isinstance(review.get("gaps"), list) else []
+    if missing and "falta prueba visual" not in gaps:
+        gaps.append("falta prueba visual")
+    passed = review.get("verdict") == "pass" and not missing
+    return dict(status="passed" if passed else "needs_review", proof_kind=kind,
+                motion_evidence=motion, demo_summary=review.get("summary"), gaps=gaps,
+                checks=review.get("checks") if isinstance(review.get("checks"), list) else [],
+                excluded=review.get("excluded") if isinstance(review.get("excluded"), list) else [])
