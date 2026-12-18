@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reel_skill_factory import lifecycle, worker
+from reel_skill_factory import lifecycle, plugins, worker
 from reel_skill_factory.core import Config, WorkflowError
 from reel_skill_factory.library import save_draft
 
@@ -166,6 +166,15 @@ class PrivateLifecycleTests(unittest.TestCase):
         installed[0].write_text("My edits", encoding="utf-8")
         with self.assertRaisesRegex(WorkflowError, "modificada"):
             lifecycle.sync_approved(library_dir=self.config.library_dir, targets=[target_root])
+
+    def test_update_without_plugins_skips_plugin_path_checks(self):
+        result = {"slug": "changed", "title": "New", "description": "Useful sample skill",
+                  "instructions_md": "New steps.", "analysis": "Analysis", "evidence": [], "technical_sources": []}
+        with patch.object(plugins, "_safe", side_effect=WorkflowError("Ruta enlazada no admitida: /var")) as safe:
+            self.assertIsNone(plugins.approved_member_slug(self.config, "ABC123"))
+            path = save_draft(self.config, "ABC123", "source", result, update=True)
+            safe.assert_not_called()
+        self.assertIn("New steps.", path.read_text(encoding="utf-8"))
 
     def test_correction_prefers_activation_over_draft(self):
         self.job.mkdir(parents=True)
