@@ -336,6 +336,12 @@ def render_vault(state: dict, jobs_dir: Path, state_dir: Path, *, token: str | N
                     link += f'<pre>{_text(demo.get("sample_output_md"))}</pre>'
                 else:
                     link += '<p class="warning">Este ejemplo no tiene una muestra visible.</p>'
+                judgment = _dict(demo.get("judgment"))
+                for check in _list(judgment.get("checks")):
+                    if isinstance(check, dict):
+                        mark = "✓" if check.get("passed") else "✗"
+                        link += (f'<div class="meta">{mark} {_text(check.get("lesson_id"))} · '
+                                 f'{_text(check.get("reason"))}</div>')
                 shots = _list(demo.get("motion_screenshots"))
                 stages = _list(demo.get("motion_stages"))
                 if kind == "interface_motion":

@@ -109,6 +109,73 @@ def motion_evidence_ready(job_dir: Path, demo: dict | None) -> bool:
         return False
 
 
+def _literal(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def _anchored(demo: dict, citation: dict) -> bool:
+    field = citation["field"]
+    quote = _literal(citation["quote"])
+    if not quote:
+        return False
+    if field == "motion_stages":
+        return any(quote in _literal(stage) for stage in demo.get(field, []))
+    return field in ("scenario", "sample_input_md", "sample_output_md") and quote in _literal(demo[field])
+
+
+def anchor_checks(demo: dict, judgment: dict, lessons: list) -> tuple[list[dict], list[dict], list[str]]:
+    checks: list[dict] = []
+    excluded: list[dict] = []
+    gaps: list[str] = []
+    if not lessons:
+        return checks, excluded, gaps
+    if demo["sample_input_md"].split() == demo["sample_output_md"].split():
+        gaps.append("La salida repite la entrada del caso.")
+
+    ids = [lesson["id"] for lesson in lessons]
+    by_id: dict[str, list[dict]] = {key: [] for key in ids}
+    for item in judgment.get("checks", []):
+        key = item["lesson_id"]
+        if key in by_id:
+            by_id[key].append(item)
+        else:
+            gaps.append(f"Lección {key}: no figura en el mapa del vídeo.")
+
+    outputs = {"sample_output_md"}
+    if demo["proof_kind"] == "interface_motion":
+        outputs.add("motion_stages")
+    for key, matches in by_id.items():
+        if len(matches) != 1:
+            gaps.append(f"Lección {key}: veredicto duplicado." if matches else f"Lección {key}: falta el veredicto.")
+            continue
+        item = matches[0]
+        evidence = item["evidence"]
+        anchored = bool(evidence) and all(_anchored(demo, cite) for cite in evidence)
+        output = any(cite["field"] in outputs for cite in evidence)
+        check = {**item, "anchored": anchored, "passed": False}
+        reason = item["reason"].strip()
+        if not anchored:
+            problem = "falta una cita literal válida en el campo indicado."
+        elif not item["applicable"]:
+            if reason and not item["passed"]:
+                excluded.append(check)
+                continue
+            problem = "la exclusión requiere una razón y passed=false."
+        elif not output:
+            problem = "falta una cita de la salida."
+        elif not item["passed"]:
+            problem = reason or "la salida no demuestra la lección."
+        else:
+            check["passed"] = True
+            problem = ""
+        checks.append(check)
+        if problem:
+            gaps.append(f"Lección {key}: {problem}")
+    if len(excluded) == len(ids):
+        gaps.append("Se excluyeron todas las lecciones del vídeo.")
+    return checks, excluded, gaps
+
+
 def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
                 prior_feedback: dict | None = None) -> Path:
     skill = draft_path.read_text(encoding="utf-8")
@@ -120,12 +187,14 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
     if prior_feedback:
         payload["prior_demo_feedback"] = prior_feedback
     with tempfile.TemporaryDirectory(prefix="skill-demo-", ignore_cleanup_errors=True) as temp:
-        workdir = Path(temp)
+        workdir = Path(temp).resolve()
         demo = _model_json("auto_demo.md", "auto_demo_schema.json", "demo.json", workdir, payload,
                            search=False, cache=False)
         for key in ("scenario", "expected", "sample_output_md"):
             if not isinstance(demo.get(key), str) or not 20 <= len(demo[key].strip()) <= 30000:
                 raise WorkflowError(f"La demostración automática no contiene {key} suficiente")
+        if not isinstance(demo.get("sample_input_md"), str) or not demo["sample_input_md"].strip():
+            raise WorkflowError("Falta la entrada concreta de la demostración")
         kind = demo.get("proof_kind")
         if kind not in {"document", "interface_static", "interface_motion", "code"}:
             raise WorkflowError("Tipo de demostración inválido")
@@ -156,7 +225,7 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
             if (not isinstance(demo.get(key), list) or len(demo[key]) > 30
                     or any(not isinstance(value, str) or len(value) > 500 for value in demo[key])):
                 raise WorkflowError(f"Lista inválida en la demostración: {key}")
-        review = _model_json("auto_demo_review.md", "evaluate_skill_schema.json", "demo-review.json",
+        review = _model_json("auto_demo_review.md", "auto_demo_review_schema.json", "demo-review.json",
                              workdir, {"skill": skill, "source_map": payload["source_map"], "demo": demo,
                                        "capture_times_ms": list(FRAME_TIMES) if screenshots else [],
                                        "capture_error": motion_gap},
@@ -164,7 +233,12 @@ def create_demo(draft_path: Path, job_dir: Path, result: dict, *,
         if (review.get("verdict") not in {"pass", "review"} or not isinstance(review.get("summary"), str)
                 or not isinstance(review.get("gaps"), list) or not isinstance(review.get("evidence"), list)):
             raise WorkflowError("El revisor de la demostración no devolvió un resultado válido")
-        if review["verdict"] == "pass" and review["gaps"]:
+        lessons = source_map.get("lessons") or []
+        review["checks"], review["excluded"], gaps = anchor_checks(demo, review, lessons)
+        review["gaps"].extend(gaps)
+        if not lessons:
+            review.setdefault("limitations", []).append("sin criterios del vídeo")
+        if review["gaps"]:
             review["verdict"] = "review"
         if motion_gap:
             review["verdict"] = "review"

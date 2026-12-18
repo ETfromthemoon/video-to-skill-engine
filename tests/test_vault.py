@@ -63,7 +63,7 @@ class VaultTests(unittest.TestCase):
 
     def test_ready_demo_is_visible_without_user_writing_a_scenario(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             job = root / "jobs" / "ABC123"
             job.mkdir(parents=True)
             (job / "result.json").write_text(json.dumps({
@@ -80,12 +80,17 @@ class VaultTests(unittest.TestCase):
                 "sample_output_md": "<script>alert(1)</script>",
                 "preview_html": "<html><body>Ejemplo</body></html>",
                 "checklist": ["Precio visible"], "limitations": ["Sin navegador"],
-                "judgment": {"verdict": "pass", "summary": "Cubre L1", "gaps": []},
+                "judgment": {"verdict": "pass", "summary": "Cubre L1", "gaps": [], "checks": [
+                    {"lesson_id": "L<1>", "passed": True, "reason": "<b>precio</b>"},
+                    {"lesson_id": "L2", "passed": False, "reason": "Falta"}]},
             }), encoding="utf-8")
             html = render_vault({"ABC123": {"status": "draft", "draft_path": str(skill)}},
                                 root / "jobs", root, token="test")
             self.assertIn("Ejemplo de lo que hace la skill", html)
             self.assertIn('src="/demo/ABC123"', html)
+            self.assertIn("✓ L&lt;1&gt;", html)
+            self.assertIn("&lt;b&gt;precio&lt;/b&gt;", html)
+            self.assertIn("✗ L2", html)
             self.assertIn("El video enseña", html)
             self.assertIn("Sigue la idea del video", html)
             self.assertIn("Aprobar e instalar", html)
