@@ -137,26 +137,33 @@ def retry_demo(config, item_id: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
         raise WorkflowError("ID de video inválido")
     with worker_lock():
-        state = load_state()
-        record = state.get(item_id, {})
-        if record.get("status") not in {"draft", "demo_processing"}:
-            raise WorkflowError("Este video no tiene un borrador listo")
-        job = JOBS_DIR / item_id
-        result = json.loads((job / "result.json").read_text(encoding="utf-8"))
-        if not isinstance(result, dict):
-            raise WorkflowError("Resultado local inválido")
-        record["status"] = "demo_processing"
+        return retry_demo_locked(config, item_id)[0]
+
+
+def retry_demo_locked(config, item_id: str, expected_revision: str | None = None) -> tuple[Path, Path, dict]:
+    state = load_state()
+    record = state.get(item_id, {})
+    if record.get("status") not in {"draft", "demo_processing"}:
+        raise WorkflowError("Este video no tiene un borrador listo")
+    job = JOBS_DIR / item_id
+    draft = draft_dir(config, item_id) / "SKILL.md"
+    if expected_revision is not None and hashlib.sha256(draft.read_bytes()).hexdigest() != expected_revision:
+        raise WorkflowError("La skill cambió en la Bóveda; vuelve a revisarla")
+    result = json.loads((job / "result.json").read_text(encoding="utf-8"))
+    if not isinstance(result, dict):
+        raise WorkflowError("Resultado local inválido")
+    record["status"] = "demo_processing"
+    save_state(state)
+    try:
+        path = create_demo(draft, job, result)
+        record.pop("demo_error", None)
+        return path, draft, result
+    except Exception as exc:
+        record["demo_error"] = str(exc)
+        raise
+    finally:
+        record["status"] = "draft"
         save_state(state)
-        try:
-            path = create_demo(draft_dir(config, item_id) / "SKILL.md", job, result)
-            record.pop("demo_error", None)
-            return path
-        except Exception as exc:
-            record["demo_error"] = str(exc)
-            raise
-        finally:
-            record["status"] = "draft"
-            save_state(state)
 
 
 def retry_delay(attempts: int) -> float:

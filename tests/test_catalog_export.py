@@ -85,10 +85,39 @@ class CatalogExportTests(unittest.TestCase):
         self.assertIsNone(second["approval"])
         self.assertEqual(second["approved_members"], [])
         self.assertEqual(data["entries"][0]["revisions"],
-                         [dict(version=n, sha256=hashlib.sha256(b"old\r\n").hexdigest()) for n in (2, 10)])
+                         [dict(version=n, demo_verdict=None, status=None, accepted_gaps=None,
+                               sha256=hashlib.sha256(b"old\r\n").hexdigest()) for n in (2, 10)])
         self.assertEqual(self.snapshot(), before)
         self.write(plugin / "approval.json", dict(receipt, lock_sha256="wrong"))
         self.assertFalse(export_catalog(self.root, self.config, schema_version=3)["plugins"][0]["approval"]["lock_verified"])
+
+    def test_demo_history_contract(self):
+        version = self.library / "history/video-example/v1"
+        version.mkdir(parents=True)
+        (version / "SKILL.md").write_bytes(self.skill.read_bytes())
+        self.write(version / "activation.json", {"accepted_gaps": True})
+        demo = dict(status="ready", revision=self.normalized, proof_kind="document",
+                    judgment=dict(verdict="pass", summary="ok", checks=[{"lesson_id": "a"}]))
+        (self.job / "demos").mkdir()
+        self.write(self.job / "demos" / (self.normalized[:16] + ".json"), demo)
+        self.write(self.job / "auto-demo.json", demo)
+
+        def entry():
+            return export_catalog(self.root, self.config, schema_version=3)["entries"][0]
+
+        evidence = entry()["evidence"]
+        self.assertEqual(evidence["status"], "passed")
+        self.assertEqual(evidence["checks"], demo["judgment"]["checks"])
+        self.assertEqual(evidence["demo_summary"], "ok")
+        self.skill.write_bytes(b"changed")
+        stale = entry()
+        self.assertEqual(stale["evidence"]["status"], "stale")
+        for key in ("checks", "excluded", "gaps"):
+            self.assertEqual(stale["evidence"][key], [])
+        revision = stale["revisions"][0]
+        self.assertEqual(revision["demo_verdict"], "pass")
+        self.assertEqual(revision["status"], "passed")
+        self.assertTrue(revision["accepted_gaps"])
 
     def test_v3_unreadable(self):
         folder = self.library / "plugins" / "crececonia-diseno"

@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- `action test` devuelve en JSON la prueba de la Bóveda, con control opcional de revisión y validación visual. El catálogo v3 incorpora las citas por lección, las brechas y el resultado histórico por versión aprobada.
+
 - La demo automática distingue entrada y salida, coteja citas literales por lección del vídeo y muestra los veredictos en la Bóveda. Los vacíos de cobertura o evidencia requieren revisión.
 
 - Las correcciones conservan el slug del miembro aprobado del plugin. Si falta, se usa el nombre de activación y luego el slug del borrador. Así el plugin mantiene el miembro aunque el modelo sugiera otro nombre.
