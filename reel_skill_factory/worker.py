@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import hashlib
 import re
@@ -15,7 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import state_store
-from .core import ROOT, TIMESTAMP, TransientError, WorkflowError, configure_models, generate, load_config, transcribe
+from .core import ROOT, TIMESTAMP, Config, TransientError, WorkflowError, configure_models, generate, load_config, transcribe
 from .fsutil import atomic_write_json, atomic_write_text
 from .library import draft_dir, save_draft, write_json
 from .classify import classified_index, classify_skill
@@ -25,6 +26,7 @@ from .visual import inspect_video
 from .vault import write_vault
 
 
+LOCK_WAIT_SECONDS = 600
 STATE_DIR = ROOT / ".local-state"
 STATE_PATH = STATE_DIR / "results.sqlite3"
 LEGACY_STATE_PATH = STATE_DIR / "results.json"
@@ -183,7 +185,7 @@ def _failure_record(previous: dict, exc: Exception) -> dict:
 
 
 @contextmanager
-def worker_lock(*, skip_if_busy: bool = False):
+def worker_lock(*, skip_if_busy: bool = False, wait: bool = False):
     """Prevent a manual retry from racing the scheduled worker."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "worker.lock").open("a+b") as handle:
@@ -191,18 +193,27 @@ def worker_lock(*, skip_if_busy: bool = False):
             handle.write(b"0")
             handle.flush()
         handle.seek(0)
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if skip_if_busy:
-                yield False
-                return
-            raise WorkflowError("Ya hay otro procesamiento en curso; inténtalo al terminar") from exc
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if wait and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise WorkflowError("La Bóveda está ocupada; inténtalo más tarde") from exc
+                    time.sleep(min(0.1, remaining))
+                    continue
+                if skip_if_busy:
+                    yield False
+                    return
+                raise WorkflowError("Ya hay otro procesamiento en curso; inténtalo al terminar") from exc
         try:
             yield True
         finally:
@@ -283,6 +294,27 @@ def _save_current(job_dir: Path, transcript: dict, result: dict, model: str) -> 
     _write_json(job_dir / "result.json", result)
 
 
+def new_history_dir(job_dir: Path) -> Path:
+    history = job_dir / "history" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                                     + "-" + uuid.uuid4().hex[:6])
+    history.mkdir(parents=True, exist_ok=False)
+    return history
+
+
+def classify_draft(config: Config, item_id: str, job_dir: Path, task_intent: str | None, state: dict) -> dict:
+    return classify_skill(config, item_id, job_dir, task_intent=task_intent,
+                          existing=classified_index(config, state=state))
+
+
+def propose_category(config: Config, classification: dict) -> str | None:
+    category = classification.get("category")
+    if category and category != "bandeja":
+        from .plugins import propose
+        propose(config, category)
+        return category
+    return None
+
+
 def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions) -> None:
     job_dir = JOBS_DIR / item.item_id
     previous = state.get(item.item_id, {}).copy()
@@ -290,9 +322,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         old_result = job_dir / "result.json"
         if not old_result.is_file():
             raise WorkflowError("Falta el resultado local anterior")
-        history = job_dir / "history" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-                                         + "-" + uuid.uuid4().hex[:6])
-        history.mkdir(parents=True, exist_ok=False)
+        history = new_history_dir(job_dir)
         _write_text(history / "result.json", old_result.read_text(encoding="utf-8"))
         _write_text(history / "analysis.md", (job_dir / "analysis.md").read_text(encoding="utf-8"))
     # Precedence: an explicit correction, then the .txt second line, then the saved intent.
@@ -329,8 +359,7 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
         draft_path = save_draft(config, item.item_id, item.source, result,
                                 update=options.refresh_draft)
         try:
-            classification = classify_skill(config, item.item_id, job_dir, task_intent=task_intent,
-                                            existing=classified_index(config, state=state))
+            classification = classify_draft(config, item.item_id, job_dir, task_intent, state)
         except Exception as exc:
             metadata_path = draft_path.parent / "metadata.json"
             if draft_path.is_file():
@@ -340,12 +369,10 @@ def _process_item(item: InboxItem, config, state: dict, options: ProcessOptions)
                                                   "revision_sha256": hashlib.sha256(draft_path.read_bytes()).hexdigest()}
                     write_json(metadata_path, metadata)
         else:
-            if classification.get("category") and classification["category"] != "bandeja":
-                try:
-                    from .plugins import propose
-                    propose(config, classification["category"])
-                except Exception as exc:
-                    plugin_error = str(exc)
+            try:
+                propose_category(config, classification)
+            except Exception as exc:
+                plugin_error = str(exc)
     _save_current(job_dir, transcript, result, chosen_model)
     record = {"status": result["status"], "source": item.source, "filename": item.filename,
               "job_dir": str(job_dir), "model": chosen_model,

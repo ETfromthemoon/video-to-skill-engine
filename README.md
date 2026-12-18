@@ -57,6 +57,20 @@ También puedes crear un [video de ejemplo sin datos personales](docs/INSTALL.md
 - **Mejorar una skill crea una versión nueva.** La anterior queda en el historial y tus ediciones manuales no se sobrescriben sin confirmación. También puedes descartar, archivar, desinstalar o reinstalar desde la bóveda ([estados y comandos](docs/USO-AVANZADO.md#estados)).
 - **La instalación puede necesitar tu intervención.** Debes iniciar sesión, conceder los permisos necesarios y confirmar que Drive sincroniza. Un agente puede ayudarte siguiendo la guía.
 
+## Acciones de la CLI
+
+Para importar una revisión local de Recursos, usa el SHA-256 de los bytes del borrador que revisaste en la Bóveda.
+
+```sh
+python -m reel_skill_factory action import-revision ITEM_ID --skill-file revision.md --expected-revision SHA256 --origin Recursos --json
+```
+
+El elemento debe estar en `draft` o `needs_review`. El archivo admite UTF-8 con o sin BOM, hasta 200 KB, y debe conservar el `name` del frontmatter YAML. Si cambió el borrador, revisa la versión actual antes de reintentar.
+
+La acción archiva la versión anterior y guarda el texto con limpieza de marca, sin regenerarlo ni crear una demo. Si queda idéntico, responde «Sin cambios». La clasificación y la propuesta de plugin pueden usar el modelo. La propuesta queda pendiente de aprobación y cualquier fallo de esa etapa aparece en `plugin_error` sin deshacer la importación.
+
+`--origin` es opcional. La salida siempre es JSON, incluso sin `--json`. El código de salida es 0 si la acción tuvo éxito y 1 si falló.
+
 ## Guías y detalles
 
 | Quiero… | Dónde ir |

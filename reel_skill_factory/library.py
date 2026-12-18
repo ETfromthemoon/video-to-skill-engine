@@ -35,20 +35,23 @@ def write_text(path: Path, content: str) -> None:
     atomic_write_text(path, content)
 
 
+def record_slug(config: Config, item_id: str, previous_metadata: object) -> str | None:
+    # Both modules import library during initialization.
+    from .plugins import approved_member_slug
+    from .worker import JOBS_DIR
+
+    return (approved_member_slug(config, item_id)
+            or read_activation(JOBS_DIR / item_id).get("name")
+            or (previous_metadata.get("slug") if isinstance(previous_metadata, dict) else None))
+
+
 def save_draft(config: Config, item_id: str, source: str, result: dict, *, update: bool = False) -> Path:
     location = draft_dir(config, item_id)
     metadata_path = location / "metadata.json"
     previous = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
     slug = result["slug"]
     if update:
-        # Both modules import library during initialization.
-        from .plugins import approved_member_slug
-        from .worker import JOBS_DIR
-
-        slug = (approved_member_slug(config, item_id)
-                or read_activation(JOBS_DIR / item_id).get("name")
-                or (previous.get("slug") if isinstance(previous, dict) else None)
-                or slug)
+        slug = record_slug(config, item_id, previous) or slug
     if not isinstance(slug, str) or not SLUG.fullmatch(slug):
         raise WorkflowError("Nombre de skill inválido")
     # The worker persists this same result in result.json after saving the draft.

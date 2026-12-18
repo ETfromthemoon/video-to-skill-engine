@@ -1,13 +1,106 @@
 ﻿"""Shared vault corrections."""
 
+import hashlib
+import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
-from . import worker
-from .core import WorkflowError
+from . import brand, library, worker
+from .core import Config, WorkflowError
 from .repair import redact
 
 ITEM_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _reviewed_text(path: Path, slug: str, config: Config) -> str:
+    limit = 200 * 1024
+    with path.open("rb") as source:
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
+        raise WorkflowError("El archivo supera los 200 KB")
+    try:
+        text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError as exc:
+        raise WorkflowError("El archivo debe estar en UTF-8") from exc
+    closing = re.search(r"(?m)^---$", text[4:])
+    if not text.startswith("---\n") or closing is None:
+        raise WorkflowError("Falta el frontmatter YAML")
+    header = text[4:4 + closing.start()]
+    match = re.search(r'''(?m)^name:[ \t]*+(["']?)([^"'\n]*+)\1[ \t]*$''', header)
+    if not match or not match[2].strip():
+        raise WorkflowError("Falta name en el frontmatter YAML")
+    if match[2].strip() != slug:
+        raise WorkflowError("El name debe coincidir con el slug del registro")
+    return brand.clean(text, config.editorial[0])
+
+
+def _import_locked(config: Config, item_id: str, path: Path, expected: str, origin: str, result: dict) -> None:
+    state = worker.load_state()
+    record = state.get(item_id)
+    if not record:
+        raise WorkflowError("No existe el elemento en la Bóveda")
+    result["status"] = record.get("status")
+    if result["status"] not in ("draft", "needs_review"):
+        raise WorkflowError("Solo se pueden importar borradores en draft o needs_review")
+    folder = library.draft_dir(config, item_id)
+    skill, meta = folder / "SKILL.md", folder / "metadata.json"
+    if not skill.is_file() or not meta.is_file():
+        raise WorkflowError("Falta el borrador o su metadata.json")
+    old = skill.read_bytes()
+    previous = hashlib.sha256(old).hexdigest()
+    result.update(previous_revision_sha256=previous, revision_sha256=previous)
+    if previous != expected.lower():
+        raise WorkflowError("La skill cambió en la Bóveda; vuelve a revisarla")
+    metadata = json.loads(meta.read_bytes())
+    slug = library.record_slug(config, item_id, metadata)
+    if not slug:
+        raise WorkflowError("Falta el slug del registro")
+    text = _reviewed_text(path, slug, config)
+    if text.encode() == old:
+        if metadata.get("slug") != slug:
+            metadata["slug"] = slug
+            library.write_json(meta, metadata)
+        result.update(ok=True, message="Sin cambios")
+        return
+
+    job = worker.JOBS_DIR / item_id
+    revision = hashlib.sha256(text.encode()).hexdigest()
+    classification = metadata.get("classification")
+    if not isinstance(classification, dict) or classification.get("source") != "manual":
+        metadata.pop("classification", None)
+    metadata.update(slug=slug, sha256=revision, imported=dict(origin=origin, at=datetime.now(UTC).isoformat(),
+                                                   previous_sha256=previous))
+    (worker.new_history_dir(job) / "SKILL.md").write_bytes(old)
+    library.write_text(skill, text)
+    library.write_json(meta, metadata)
+    record["status"] = "draft"
+    worker.remember_vault_config(config)
+    worker.save_state(state)
+    result.update(ok=True, status="draft", revision_sha256=revision, message="Revisión importada")
+    try:
+        category = worker.classify_draft(config, item_id, job, record.get("task_intent"), state)
+        result["plugin"] = worker.propose_category(config, category)
+    except Exception as exc:
+        result["plugin_error"] = public_error(exc)
+
+
+def import_revision(config_path: Path, item_id: str, skill_file: Path, expected_revision: str,
+                    origin: str = "") -> dict:
+    valid = bool(ITEM_ID.fullmatch(item_id))
+    result = dict(ok=False, action="import-revision", item_id=item_id if valid else None,
+                  message="", revision_sha256=None, previous_revision_sha256=None,
+                  plugin=None, plugin_error=None, status=None)
+    try:
+        if not valid:
+            raise WorkflowError("ID inválido")
+        config = worker.load_config(config_path)
+        worker.configure_models(config)
+        with worker.worker_lock(wait=True):
+            _import_locked(config, item_id, skill_file, expected_revision, origin, result)
+    except Exception as exc:
+        result["message"] = public_error(exc) if isinstance(exc, WorkflowError) else "No se pudo leer o guardar la revisión"
+    return result
 
 
 class CorrectionError(WorkflowError):
