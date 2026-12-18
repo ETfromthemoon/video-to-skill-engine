@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reel_skill_factory import lifecycle, worker
+from reel_skill_factory import lifecycle, plugins, worker
 from reel_skill_factory.core import Config, WorkflowError
 from reel_skill_factory.library import save_draft
 
@@ -167,12 +167,37 @@ class PrivateLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "modificada"):
             lifecycle.sync_approved(library_dir=self.config.library_dir, targets=[target_root])
 
+    def test_update_without_plugins_skips_plugin_path_checks(self):
+        result = {"slug": "changed", "title": "New", "description": "Useful sample skill",
+                  "instructions_md": "New steps.", "analysis": "Analysis", "evidence": [], "technical_sources": []}
+        with patch.object(plugins, "_safe", side_effect=WorkflowError("Ruta enlazada no admitida: /var")) as safe:
+            self.assertIsNone(plugins.approved_member_slug(self.config, "ABC123"))
+            path = save_draft(self.config, "ABC123", "source", result, update=True)
+            safe.assert_not_called()
+        self.assertIn("New steps.", path.read_text(encoding="utf-8"))
+
+    def test_correction_prefers_activation_over_draft(self):
+        self.job.mkdir(parents=True)
+        activation = self.job / "activation.json"
+        metadata = self.draft / "metadata.json"
+        for expected in ("example", "installed", "installed"):
+            if expected == "installed":
+                activation.write_text('{"name":"installed"}', encoding="utf-8")
+            result = {"slug": "changed", "title": "New", "description": "Useful sample skill",
+                      "instructions_md": "New steps.", "analysis": "Analysis", "evidence": [], "technical_sources": []}
+            path = save_draft(self.config, "ABC123", "source", result, update=True)
+            self.assertEqual(json.loads(metadata.read_text(encoding="utf-8"))["slug"], expected)
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines()[1], f"name: {expected}")
+            if activation.exists():
+                metadata.unlink()
+
     def test_save_draft_never_writes_to_shared_checkout(self):
         result = {"slug": "example", "title": "Example", "description": "A useful sample skill",
                   "instructions_md": "Do the task.", "analysis": "A detailed analysis of the source.",
                   "evidence": [], "technical_sources": []}
         fresh = save_draft(self.config, "NEW123", "source", result)
         self.assertTrue(fresh.is_file())
+        self.assertEqual(json.loads((fresh.parent / "metadata.json").read_text(encoding="utf-8"))["slug"], "example")
         self.assertTrue((fresh.parent / "source.md").is_file())
         self.assertTrue((fresh.parent / "metadata.json").is_file())
         with self.assertRaisesRegex(WorkflowError, "borrador distinto"):

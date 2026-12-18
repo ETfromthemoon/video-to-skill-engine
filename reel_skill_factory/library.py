@@ -10,6 +10,7 @@ from pathlib import Path
 from .brand import clean
 from .core import Config, WorkflowError, skill_markdown, source_markdown
 from .fsutil import atomic_write_json, atomic_write_text
+from .installs import read_activation
 
 
 ITEM_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -36,9 +37,22 @@ def write_text(path: Path, content: str) -> None:
 
 def save_draft(config: Config, item_id: str, source: str, result: dict, *, update: bool = False) -> Path:
     location = draft_dir(config, item_id)
+    metadata_path = location / "metadata.json"
+    previous = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
     slug = result["slug"]
-    if not SLUG.fullmatch(slug):
+    if update:
+        # Both modules import library during initialization.
+        from .plugins import approved_member_slug
+        from .worker import JOBS_DIR
+
+        slug = (approved_member_slug(config, item_id)
+                or read_activation(JOBS_DIR / item_id).get("name")
+                or (previous.get("slug") if isinstance(previous, dict) else None)
+                or slug)
+    if not isinstance(slug, str) or not SLUG.fullmatch(slug):
         raise WorkflowError("Nombre de skill inválido")
+    # The worker persists this same result in result.json after saving the draft.
+    result["slug"] = slug
     skill = clean(skill_markdown(slug, result), config.editorial[0])
     source_text = source_markdown(source, result)
     skill_path = location / "SKILL.md"
@@ -47,8 +61,6 @@ def save_draft(config: Config, item_id: str, source: str, result: dict, *, updat
     write_text(skill_path, skill)
     write_text(location / "source.md", source_text)
     revision = hashlib.sha256(skill.encode()).hexdigest()
-    metadata_path = location / "metadata.json"
-    previous = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.is_file() else {}
     metadata = {"item_id": item_id, "slug": slug, "title": result["title"], "sha256": revision}
     classification = previous.get("classification") if isinstance(previous, dict) else None
     if isinstance(classification, dict) and (classification.get("source") == "manual"

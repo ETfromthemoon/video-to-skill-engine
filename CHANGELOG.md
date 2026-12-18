@@ -1,5 +1,9 @@
 # Cambios
 
+## Sin publicar
+
+- Las correcciones conservan el slug del miembro aprobado del plugin. Si falta, se usa el nombre de activación y luego el slug del borrador. Así el plugin mantiene el miembro aunque el modelo sugiera otro nombre.
+
 ## Sin publicar — espera de Drive
 
 - `action correct --json` permite al panel editorial corregir borradores y consultar su SHA-256 con la opción `--no-wait`.

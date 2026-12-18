@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import core
@@ -100,15 +101,36 @@ def show(config: Config, plugin_id: str) -> dict | None:
     return {**proposal, "sha256": digest, "proposal_sha256": digest}
 
 
-def list_plugins(config: Config) -> list[dict]:
-    result = []
+def _plugin_locks(config: Config) -> Iterator[tuple[str, Path, dict]]:
     for category in taxonomy()["categories"]:
         plugin_id = category["id"]
         if plugin_id == "bandeja":
             continue
         root = _root(config, plugin_id)
         lock = _object(root / "plugin.lock.json")
-        ids = {source["item_id"] for member in lock.get("members", []) for source in member["source_videos"]}
+        yield plugin_id, root, lock
+
+
+def _member_slugs(lock: dict) -> dict[str, str]:
+    return {source["item_id"]: member["slug"] for member in lock.get("members", [])
+            for source in member["source_videos"]}
+
+
+def approved_member_slug(config: Config, item_id: str) -> str | None:
+    if not (config.library_dir / "plugins").is_dir():
+        return None
+    for _, _, lock in _plugin_locks(config):
+        for member in lock.get("members", []):
+            sources = member["source_videos"]
+            if len(sources) == 1 and sources[0]["item_id"] == item_id:
+                return str(member["slug"])
+    return None
+
+
+def list_plugins(config: Config) -> list[dict]:
+    result = []
+    for plugin_id, root, lock in _plugin_locks(config):
+        ids = _member_slugs(lock)
         result.append({"id": plugin_id, "version": lock.get("version"), "members": sorted(ids),
                        "pending_proposal": (root / "proposal" / "proposal.json").is_file()})
     return result

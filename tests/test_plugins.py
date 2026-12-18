@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from reel_skill_factory import core, plugins, worker
 from reel_skill_factory.core import Config, WorkflowError
+from reel_skill_factory.library import save_draft
 
 PLUGIN = "crececonia-diseno"
 
@@ -54,6 +55,40 @@ class PluginTests(unittest.TestCase):
     def approve(self):
         proposal = plugins.show(self.config, PLUGIN)
         return plugins.approve(self.config, PLUGIN, proposal["sha256"])
+
+    def test_correction_preserves_approved_member(self):
+        self.draft()
+        plugins.propose(self.config, PLUGIN)
+        self.approve()
+        folder = self.draft(slug="wrong")
+        result = {
+            "slug": "changed", "title": "New", "description": "Useful sample skill",
+            "instructions_md": "New steps.", "analysis": "Analysis", "evidence": [], "technical_sources": [],
+        }
+        with patch.object(worker, "JOBS_DIR", self.root / "jobs"):
+            path = save_draft(self.config, "A", "source", result, update=True)
+        self.assertEqual(result["slug"], "jerarquia")
+        self.assertEqual(path.read_text("utf-8").splitlines()[1], "name: jerarquia")
+        self.assertEqual(json.loads((folder / "metadata.json").read_text("utf-8"))["slug"], "jerarquia")
+        proposal = plugins.propose(self.config, PLUGIN)
+        self.assertEqual(proposal["removed_members"], [])
+        self.assertEqual([m["slug"] for m in proposal["members"]], ["jerarquia"])
+
+    def test_correction_preserves_secondary_merged_draft_slug(self):
+        self.draft()
+        self.draft("B", "contraste", overlap=[{"item_id": "A", "score": .9}])
+        plugins.propose(self.config, PLUGIN)
+        self.approve()
+        result = {
+            "slug": "changed", "title": "New", "description": "Useful sample skill",
+            "instructions_md": "New steps.", "analysis": "Analysis", "evidence": [], "technical_sources": [],
+        }
+        with patch.object(worker, "JOBS_DIR", self.root / "jobs"):
+            path = save_draft(self.config, "B", "source", result, update=True)
+        self.assertEqual(path.read_text("utf-8").splitlines()[1], "name: contraste")
+        proposal = plugins.propose(self.config, PLUGIN)
+        self.assertEqual(proposal["removed_members"], [])
+        self.assertEqual([m["slug"] for m in proposal["members"]], ["jerarquia"])
 
     def test_tree_manifests_and_bandeja(self):
         self.draft()
