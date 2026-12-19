@@ -3,17 +3,19 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from reel_skill_factory import __main__ as cli, demo, library, plugins, worker
+from reel_skill_factory import __main__ as cli, backends, demo, library, plugins, worker
 
 
 class TestActionTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(worker, "STATE_DIR", root / "state"))
         self.config = SimpleNamespace(library_dir=root, editorial=(None,))
         folder = library.draft_dir(self.config, "abc")
         folder.mkdir(parents=True)
@@ -45,6 +47,40 @@ class TestActionTests(unittest.TestCase):
             dict(scenario=text, expected=text, sample_output_md=text, sample_input_md="brief",
                  proof_kind=kind, preview_html=html, motion_stages=[], checklist=["step"], limitations=[]),
             dict(verdict=verdict, summary="summary", gaps=[], evidence=[])]
+
+    def test_usage_log(self):
+        self.generate()
+        answers = self.model.side_effect
+        def model(*args, **kwargs):
+            output = self.job / "answer"
+            output.write_text("{}")
+            backends.get_backend("codex").complete_json(
+                prompt="", schema_path=self.skill, output_file=output, workdir=self.job,
+                image_paths=[], search=False, runner=lambda *a, **k:
+                '{"type":"turn.completed","usage":{"input_tokens":8,"cached_input_tokens":0,"output_tokens":3}}')
+            return next(answers)
+        self.model.side_effect = model
+        result = self.invoke()
+        self.assertEqual(result["usage"], dict(calls=2, input=16, cached_input=0, output=6, total=22))
+        path = worker.STATE_DIR / "usage.jsonl"
+        first = path.read_text("utf8")
+        self.assertTrue(first.endswith("\n"))
+        entry = json.loads(first)
+        self.assertEqual(datetime.fromisoformat(entry.pop("at")).utcoffset(), timedelta(0))
+        self.assertEqual(entry, dict(item_id="abc", action="test", ok=True, usage=result["usage"]))
+        self.invoke(item="missing", code=1)
+        previous, failure = path.read_text("utf8").splitlines()
+        self.assertEqual(previous, first.rstrip())
+        self.assertFalse(json.loads(failure)["ok"])
+        self.assertFalse((worker.STATE_DIR / "vault-activity.json").exists())
+
+    def test_usage_write_failure(self):
+        self.generate()
+        (worker.STATE_DIR / "usage.jsonl").mkdir(parents=True)
+        with redirect_stderr(io.StringIO()) as err:
+            result = self.invoke()
+        self.assertIn("usage", result)
+        self.assertIn("usage.jsonl", err.getvalue())
 
     def test_pass_and_history(self):
         self.generate()

@@ -7,11 +7,43 @@ from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from reel_skill_factory import __main__ as cli, worker
+from reel_skill_factory import __main__ as cli, backends, worker
 from reel_skill_factory.vault_server import VaultApp, WorkflowError
 
 
 class ActionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(worker, "STATE_DIR", self.root))
+
+    def call(self, name, raw):
+        output = self.root / "answer"
+        output.write_text("original")
+        def runner(command, **kwargs):
+            if name == "codex":
+                self.assertIn("--json", command)
+            return raw
+        answer = backends.get_backend(name).run_trial(
+            prompt="test", workspace=self.root, output_file=output, runner=runner)
+        self.assertEqual(answer, "original")
+
+    def test_error_usage(self):
+        def fail(*args, **kwargs):
+            self.call("codex", '{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}')
+            raise WorkflowError("failed")
+        with patch.object(worker, "process_inbox", side_effect=fail):
+            code, data = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertEqual(data["usage"], dict(calls=1, input=7, cached_input=None, output=3, total=10))
+
+    def test_missing_usage(self):
+        def fail(*args, **kwargs):
+            self.call("codex", "{}")
+            raise WorkflowError("failed")
+        with patch.object(worker, "process_inbox", side_effect=fail):
+            _, data = self.invoke()
+        self.assertEqual(data["usage"], dict(calls=1, input=None, cached_input=None, output=None, total=None))
+
     def invoke(self, *extra, feedback="Falta el paso visual", item="abc"):
         out = io.StringIO()
         argv = ["vault", "action", "correct", item, "--feedback", feedback, "--json", *extra]
@@ -32,6 +64,9 @@ class ActionTests(unittest.TestCase):
             record = {"status": "draft", "draft_path": str(skill)}
 
             def process(path, options):
+                self.call("codex", 'noise\n{"usage":{"input_tokens":4,"cached_input_tokens":2,"output_tokens":1}}')
+                self.call("claude", json.dumps(dict(result="original", usage=dict(
+                    input_tokens=5, cache_read_input_tokens=1, output_tokens=2)), indent=2))
                 print("Procesando")
                 skill.write_bytes(b"nuevo\r\n")
                 return 1, 0
@@ -47,6 +82,7 @@ class ActionTests(unittest.TestCase):
                 dict(
                     ok=True,
                     action="correct",
+                    usage=dict(calls=2, input=9, cached_input=3, output=3, total=12),
                     item_id="abc",
                     status="draft",
                     message="Borrador corregido. Revisa la nueva demostración.",

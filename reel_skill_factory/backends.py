@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from . import usage
 from .harness import HARNESS_NAMES, codex_desktop_cli
 
 BACKEND_NAMES = HARNESS_NAMES
@@ -39,6 +40,20 @@ PLACEHOLDERS = ("{prompt_file}", "{schema_file}", "{workdir}", "{output_file}")
 _FENCE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
 
 Runner = Callable[..., str]
+
+
+def _run_model(backend: str, runner: Runner, command: list[str], **kwargs) -> str:
+    counters = usage.current.get()
+    if counters is None:
+        return runner(command, **kwargs)
+    if backend == "codex":
+        command = [*command[:2], "--json", *command[2:]]
+    raw = ""
+    try:
+        raw = runner(command, **kwargs)
+        return raw
+    finally:
+        counters.add(backend, raw)
 
 
 class TrialNotSupported(RuntimeError):
@@ -188,7 +203,7 @@ class CodexBackend:
                    "--output-last-message", str(output_file), "--cd", str(workdir), *self._model_args()]
         for path in image_paths:
             command.extend(["--image", str(path)])
-        runner(command, cwd=workdir, input_text=prompt, timeout=MODEL_TIMEOUT_SECONDS, env=codex_env())
+        _run_model(self.name, runner, command, cwd=workdir, input_text=prompt, timeout=MODEL_TIMEOUT_SECONDS, env=codex_env())
         return output_file.read_text(encoding="utf-8")
 
     def run_trial(self, *, prompt: str, workspace: Path, output_file: Path, runner: Runner) -> str:
@@ -196,7 +211,7 @@ class CodexBackend:
                    "--ephemeral", "--ignore-user-config", "--strict-config",
                    "-c", 'web_search="disabled"', "--output-last-message", str(output_file),
                    "--cd", str(workspace), *self._model_args()]
-        runner(command, cwd=workspace, input_text=prompt, timeout=MODEL_TIMEOUT_SECONDS, env=codex_env())
+        _run_model(self.name, runner, command, cwd=workspace, input_text=prompt, timeout=MODEL_TIMEOUT_SECONDS, env=codex_env())
         return output_file.read_text(encoding="utf-8") if output_file.exists() else ""
 
 
@@ -230,7 +245,7 @@ class ClaudeCodeBackend:
                    "--allowedTools", ",".join(tools),
                    "--disallowedTools", "Bash,Edit,Write,NotebookEdit,MultiEdit",
                    *_claude_isolation(CLAUDE_MAX_TURNS), *self._model_args()]
-        raw = runner(command, cwd=workdir, input_text=_prompt_with_contract(prompt, schema_path, images, workdir),
+        raw = _run_model(self.name, runner, command, cwd=workdir, input_text=_prompt_with_contract(prompt, schema_path, images, workdir),
                      timeout=MODEL_TIMEOUT_SECONDS)
         answer = extract_json_object(_claude_result(raw))
         output_file.write_text(answer, encoding="utf-8")
@@ -242,7 +257,7 @@ class ClaudeCodeBackend:
                    "--allowedTools", "Read,Write,Edit",
                    "--disallowedTools", "Bash,WebFetch,WebSearch,NotebookEdit",
                    "--permission-mode", "acceptEdits", *_claude_isolation(TRIAL_MAX_TURNS), *self._model_args()]
-        answer = _claude_result(runner(command, cwd=workspace, input_text=prompt,
+        answer = _claude_result(_run_model(self.name, runner, command, cwd=workspace, input_text=prompt,
                                        timeout=MODEL_TIMEOUT_SECONDS))
         output_file.write_text(answer, encoding="utf-8")
         return answer
@@ -307,7 +322,7 @@ class TemplateBackend:
                                                    encoding="utf-8")
         command = _fill(self.command, {"prompt_file": prompt_file, "schema_file": schema_path,
                                        "workdir": workdir, "output_file": output_file})
-        stdout = runner(command, cwd=workdir, input_text=full_prompt, timeout=MODEL_TIMEOUT_SECONDS,
+        stdout = _run_model(self.name, runner, command, cwd=workdir, input_text=full_prompt, timeout=MODEL_TIMEOUT_SECONDS,
                         env={**os.environ, **self.extra_env} if self.extra_env else None)
         written = output_file.read_text(encoding="utf-8") if output_file.is_file() else ""
         answer = answer_from_output(written) if written.strip() else answer_from_output(stdout)
