@@ -68,6 +68,14 @@ python -m reel_skill_factory action test ITEM_ID --skill-file RUTA --json
 
 La acción espera el bloqueo del trabajador con límite y devuelve JSON aunque omitas `--json`. Por defecto prueba el borrador (`tested="draft"`). Si indicas el SHA-256 de los bytes de SKILL.md y cambió el borrador, la prueba se cancela antes de llamar al modelo. El código 1 indica error. El código 0 indica que terminó la demo, incluso si requiere revisión.
 
+`action test` y `action correct` incluyen `usage` incluso en errores. Por ejemplo,
+`{"calls":2,"input":16,"cached_input":4,"output":6,"total":22}`.
+`calls` cuenta invocaciones al modelo. Cada contador suma los tokens comunicados por el
+harness y vale `null` si falta en alguna llamada o no hubo llamadas.
+`total` suma `input` y `output`. Cada acción añade una línea JSON a
+`.local-state/usage.jsonl` con `at` (ISO 8601 en UTC), `item_id`, `action`, `ok` y `usage`.
+Si falla el registro, la CLI avisa por stderr y conserva la respuesta de la acción.
+
 Con `--skill-file` (`tested="file"`) se prueba el archivo completo en UTF-8, hasta 200 KB, eliminando el BOM inicial y normalizando CRLF y CR a LF. El item debe existir y no estar descartado. Conserva su estado. Combinar esta opción con `--expected-revision` produce un error de argumentos (código 2).
 
 El contexto procede de `jobs/ITEM_ID/result.json`. Para un miembro fusionado del plugin aprobado se reúnen las lecciones de todas las `source_videos` de su `plugin.lock.json`. Cada ID pasa a ser `ITEM_ID:ID_LECCION` con el ID del vídeo de origen. En ambos modos `fidelity_verdict` es una cadena o `null`. Solo se usa el veredicto del borrador si el texto probado coincide con él tras normalizarlo.
